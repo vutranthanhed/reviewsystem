@@ -1,5 +1,5 @@
 /**
- * LEVMS v2.1 — CORS-Safe GAS Transport (`text/plain;charset=utf-8`) & File Helpers
+ * LEVMS v2.2 — CORS-Safe GAS Transport + Auto Client Base URL Sync
  */
 window.LevmsApi = {
   async call(action, payload = {}) {
@@ -9,8 +9,11 @@ window.LevmsApi = {
     }
 
     const sessionToken = localStorage.getItem(window.LEVMS_CONFIG.STORAGE_KEYS.SESSION) || '';
+    const liveBaseUrl = window.location.origin + window.location.pathname;
+
     const bodyObj = Object.assign({}, payload, {
       action: action,
+      clientBaseUrl: liveBaseUrl,
       sessionToken: payload.sessionToken !== undefined ? payload.sessionToken : sessionToken
     });
 
