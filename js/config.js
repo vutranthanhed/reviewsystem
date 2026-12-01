@@ -3,7 +3,7 @@
  */
 window.LEVMS_CONFIG = {
   // Paste your Phase 1 Web App URL (`https://script.google.com/macros/s/.../exec`) below:
-  GAS_WEB_APP_URL: 'PASTE_YOUR_GAS_WEB_APP_URL_HERE',
+  GAS_WEB_APP_URL: 'https://script.google.com/macros/s/AKfycbw6e7dqeJ-vXfVQGTC89ljJQiaN3USKjz7pRaVwIVT2x9uzqYwoQRIQH5RFZxMgZkWy-Q/exec',
 
   SYSTEM_TITLE: 'EDITED VOLUME REVIEW PORTAL',
   STORAGE_KEYS: {
