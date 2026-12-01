@@ -1,8 +1,6 @@
 /**
- * LEVMS v2.2 — Complete Alpine.js Application Store
- * Features: Password Login (Zero Quota), Account/Portal URL Settings,
- * Co-Editor Abstract Review + Lead Editor Decision (`{{AbstractComments}}`),
- * Double-Blind Peer Review, OOXML Scrubber, Excel Importer & COI Wall.
+ * LEVMS v2.3 — Complete Alpine.js Application Store
+ * Includes Smart Excel Auto-Schema & Multi-Author Importer + Template Downloader
  */
 document.addEventListener('alpine:init', () => {
   Alpine.data('levmsApp', () => ({
@@ -18,7 +16,7 @@ document.addEventListener('alpine:init', () => {
 
     // Sign-In State (Password Default for Admin/Editors + OTP Fallback)
     authForm: {
-      mode: 'PASSWORD', // 'PASSWORD' | 'OTP'
+      mode: 'PASSWORD',
       email: '',
       password: '',
       otp: '',
@@ -57,8 +55,8 @@ document.addEventListener('alpine:init', () => {
     // Editor Workspace State
     editorBooks: [],
     activeBookId: '',
-    editorSubTab: 'SETTINGS', // 'SETTINGS' | 'COEDITORS' | 'ABS_BUILDER' | 'REV_BUILDER' | 'TEMPLATES' | 'WORKFLOW' | 'AUDIT'
-    workflowPane: 'ABSTRACTS', // 'ABSTRACTS' | 'MANUSCRIPTS'
+    editorSubTab: 'SETTINGS',
+    workflowPane: 'ABSTRACTS',
     expandedMsId: '',
 
     // Book Form State
@@ -90,7 +88,7 @@ document.addEventListener('alpine:init', () => {
     emailTemplates: [],
     editingTemplate: null,
 
-    // Abstracts, Co-Editor Abstract Reviews, Excel Importer & Lead Editor Triage State
+    // Abstracts, Co-Editor Reviews, Smart Excel Importer & Lead Editor Triage State
     bookAbstracts: [],
     abstractStatusFilter: 'ALL',
     expandedAbstractId: '',
@@ -105,11 +103,23 @@ document.addEventListener('alpine:init', () => {
       headers: [],
       rawRows: [],
       markReceiptPending: false,
-      columnMap: { chapterTitle: '', corrAuthorName: '', corrAuthorEmail: '', custom: {} }
+      skipDuplicates: true,
+      replaceDefaultSchemaIfEmpty: true,
+      duplicateRowNumbers: [],
+      columnMap: { chapterTitle: '', corrAuthorName: '', corrAuthorEmail: '', custom: {} },
+      authorGrouping: {
+        detected: false,
+        enabled: false,
+        slotNumbers: [],
+        slots: {},
+        contributorsFieldId: '',
+        biosFieldId: ''
+      },
+      autoCreateFields: []
     },
     triageModal: {
       open: false,
-      mode: 'ABSTRACT_INVITE', // 'ABSTRACT_INVITE' | 'ABSTRACT_REJECT' | 'DIRECT_INVITE'
+      mode: 'ABSTRACT_INVITE',
       abstractId: '',
       corrAuthorName: '',
       corrAuthorEmail: '',
@@ -322,6 +332,39 @@ document.addEventListener('alpine:init', () => {
 
     get currentReviewAssignment() {
       return this.myReviews.find(r => r.reviewId === this.activeReviewId) || null;
+    },
+
+    /**
+     * Returns ordered `[fieldId, label, value]` entries for an abstract according to `abstractSchema` order,
+     * hiding completely empty unmapped fields so imported cards look crisp and well-structured.
+     */
+    orderedAbstractEntries(abs) {
+      if (!abs || !abs.customFields) return [];
+      const book = this.currentEditorBook;
+      const schema = (book && Array.isArray(book.abstractSchema)) ? book.abstractSchema : [];
+      const result = [];
+      const visited = new Set();
+
+      schema.forEach(f => {
+        if (!f || f.type === 'section_header') return;
+        if (Object.prototype.hasOwnProperty.call(abs.customFields, f.id)) {
+          const val = String(abs.customFields[f.id] || '').trim();
+          if (val !== '' || !f.archived) {
+            result.push({ id: f.id, label: f.label, value: val });
+          }
+          visited.add(f.id);
+        }
+      });
+
+      Object.keys(abs.customFields).forEach(fid => {
+        if (visited.has(fid)) return;
+        const val = String(abs.customFields[fid] || '').trim();
+        if (val !== '') {
+          result.push({ id: fid, label: fid, value: val });
+        }
+      });
+
+      return result.filter(item => item.value !== '');
     },
 
     defaultDatePlusDays(days) {
@@ -981,7 +1024,7 @@ document.addEventListener('alpine:init', () => {
     },
 
     // ========================================================================
-    // EDITOR WORKFLOW: ABSTRACT REVIEW, LEAD EDITOR TRIAGE & PEER REVIEWS
+    // EDITOR WORKFLOW: SMART EXCEL IMPORTER, ABSTRACT REVIEW & TRIAGE
     // ========================================================================
     async loadEditorWorkflowData() {
       if (!this.activeBookId) return;
@@ -1002,6 +1045,113 @@ document.addEventListener('alpine:init', () => {
           this.currentEditorBook.stats.manuscripts = this.bookManuscripts.length;
           this.currentEditorBook.bookCodeLocked = this.bookManuscripts.length > 0;
         }
+      } catch (err) {
+        this.showError(err);
+      } finally {
+        this.setLoading(false);
+      }
+    },
+
+    downloadExcelAbstractTemplate() {
+      try {
+        LevmsExcelImporter.downloadBookAbstractTemplate(this.currentEditorBook);
+      } catch (err) {
+        this.showError(err);
+      }
+    },
+
+    async handleExcelFilePicked(event) {
+      const file = event.target.files[0];
+      event.target.value = '';
+      if (!file || !this.currentEditorBook) return;
+      try {
+        this.setLoading(true, 'Analyzing Excel columns, Author 1..N groups & duplicates...');
+        const parsed = await LevmsExcelImporter.parseSpreadsheet(file);
+        const analysis = LevmsExcelImporter.analyzeSpreadsheet(
+          parsed.headers,
+          parsed.rawRows,
+          this.currentEditorBook.abstractSchema || []
+        );
+
+        this.excelImportModal = {
+          open: true,
+          filename: file.name,
+          headers: parsed.headers,
+          rawRows: parsed.rawRows,
+          markReceiptPending: false,
+          skipDuplicates: true,
+          replaceDefaultSchemaIfEmpty: (this.bookAbstracts.length === 0 && analysis.autoCreateFields.length > 0),
+          duplicateRowNumbers: analysis.duplicateRowNumbers,
+          columnMap: analysis.columnMap,
+          authorGrouping: analysis.authorGrouping,
+          autoCreateFields: analysis.autoCreateFields
+        };
+      } catch (err) {
+        this.showError(err);
+      } finally {
+        this.setLoading(false);
+      }
+    },
+
+    async executeExcelBatchImport() {
+      this.clearBanner();
+      try {
+        const book = this.currentEditorBook;
+        if (!book) return;
+
+        // If book has 0 prior abstracts and user ticked `replaceDefaultSchemaIfEmpty`,
+        // start from only the fields actually mapped/auto-created so unused defaults don't clutter the form
+        let baseSchema = JSON.parse(JSON.stringify(book.abstractSchema || []));
+        if (this.bookAbstracts.length === 0 && this.excelImportModal.replaceDefaultSchemaIfEmpty) {
+          baseSchema = baseSchema.filter(f => {
+            const isMapped = Boolean(this.excelImportModal.columnMap.custom && this.excelImportModal.columnMap.custom[f.id]);
+            const isAuthorTarget = this.excelImportModal.authorGrouping.enabled &&
+              (f.id === this.excelImportModal.authorGrouping.contributorsFieldId || f.id === this.excelImportModal.authorGrouping.biosFieldId);
+            return isMapped || isAuthorTarget;
+          });
+        }
+
+        const prepared = LevmsExcelImporter.prepareSmartImport({
+          rawRows: this.excelImportModal.rawRows,
+          currentSchema: baseSchema,
+          columnMap: this.excelImportModal.columnMap,
+          authorGrouping: this.excelImportModal.authorGrouping,
+          autoCreateFields: this.excelImportModal.autoCreateFields,
+          skipDuplicates: this.excelImportModal.skipDuplicates
+        });
+
+        if (prepared.batchRows.length === 0) {
+          return this.showError('No valid rows remained to import after filtering.');
+        }
+
+        // Step 1: Sync updated `Abstract_Schema_JSON` first if new columns / Author groups were added
+        if (prepared.schemaChanged || (this.bookAbstracts.length === 0 && this.excelImportModal.replaceDefaultSchemaIfEmpty)) {
+          this.setLoading(true, 'Syncing volume Abstract Schema to match Excel columns...');
+          const cleanSchema = prepared.updatedSchema.map(f => {
+            const copy = Object.assign({}, f);
+            delete copy._unmappedInThisImport;
+            return copy;
+          });
+          const schemaRes = await LevmsApi.call('saveFormSchema', {
+            bookId: this.activeBookId,
+            schemaType: 'ABSTRACT',
+            fields: cleanSchema
+          });
+          book.abstractSchema = schemaRes.schema;
+        }
+
+        // Step 2: Batch-import all formatted rows
+        this.setLoading(true, 'Importing ' + prepared.batchRows.length + ' formatted abstracts...');
+        const res = await LevmsApi.call('importAbstractsBatch', {
+          bookId: this.activeBookId,
+          rows: prepared.batchRows,
+          markReceiptPending: this.excelImportModal.markReceiptPending
+        });
+
+        this.bookAbstracts = res.abstracts || [];
+        book.stats.abstracts = this.bookAbstracts.length;
+        this.excelImportModal.open = false;
+        this.showInfo('Successfully synced schema & imported ' + res.importedCount + ' abstracts.');
       } catch (err) {
         this.showError(err);
       } finally {
@@ -1055,49 +1205,6 @@ document.addEventListener('alpine:init', () => {
       }
     },
 
-    async handleExcelFilePicked(event) {
-      const file = event.target.files[0];
-      event.target.value = '';
-      if (!file || !this.currentEditorBook) return;
-      try {
-        this.setLoading(true, 'Reading Excel spreadsheet...');
-        const parsed = await LevmsExcelImporter.parseSpreadsheet(file);
-        const suggested = LevmsExcelImporter.suggestColumnMap(parsed.headers, this.currentEditorBook.abstractSchema || []);
-        this.excelImportModal = {
-          open: true,
-          filename: file.name,
-          headers: parsed.headers,
-          rawRows: parsed.rawRows,
-          markReceiptPending: false,
-          columnMap: suggested
-        };
-      } catch (err) {
-        this.showError(err);
-      } finally {
-        this.setLoading(false);
-      }
-    },
-
-    async executeExcelBatchImport() {
-      try {
-        const batchRows = LevmsExcelImporter.buildBatchRows(this.excelImportModal.rawRows, this.excelImportModal.columnMap);
-        this.setLoading(true, 'Importing ' + batchRows.length + ' abstracts...');
-        const res = await LevmsApi.call('importAbstractsBatch', {
-          bookId: this.activeBookId,
-          rows: batchRows,
-          markReceiptPending: this.excelImportModal.markReceiptPending
-        });
-        this.bookAbstracts = res.abstracts || [];
-        if (this.currentEditorBook) this.currentEditorBook.stats.abstracts = this.bookAbstracts.length;
-        this.excelImportModal.open = false;
-        this.showInfo('Imported ' + res.importedCount + ' abstracts from Excel.');
-      } catch (err) {
-        this.showError(err);
-      } finally {
-        this.setLoading(false);
-      }
-    },
-
     findBookTemplate(triggerKey) {
       return this.emailTemplates.find(t => t.triggerKey === triggerKey) || { subjectTemplate: '', bodyTemplate: '' };
     },
@@ -1105,7 +1212,6 @@ document.addEventListener('alpine:init', () => {
     openAbstractTriageModal(abs, decision) {
       const isInvite = decision === 'INVITE';
       const tpl = this.findBookTemplate(isInvite ? 'ABS_ACCEPT_INVITE' : 'ABS_REJECT');
-      // Pre-compile any Co-Editor / Lead Editor draft comments to author
       const compiledAuthorComments = (abs.abstractReviews || [])
         .map(r => (r.commentsToAuthor || '').trim())
         .filter(Boolean)
