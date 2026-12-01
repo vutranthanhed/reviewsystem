@@ -171,7 +171,6 @@
       <div class="panel-header-dark">
         <h1 class="font-mono-code text-sm font-bold uppercase">Workspace Sign-In &amp; Recovery</h1>
       </div>
-      <!-- Mode Toggle Tabs -->
       <div class="grid grid-cols-2 border-b-2 border-black bg-[#E5E7EB]">
         <button
           @click="authForm.mode = 'PASSWORD'; clearBanner()"
@@ -190,7 +189,6 @@
       </div>
 
       <div class="p-6 space-y-4">
-        <!-- Tab A: Direct Password Login (Zero Emails Sent) -->
         <template x-if="authForm.mode === 'PASSWORD'">
           <form @submit.prevent="signInWithPassword()" class="space-y-4">
             <div class="well-shaded text-xs text-[#374151]">
@@ -210,7 +208,6 @@
           </form>
         </template>
 
-        <!-- Tab B: 6-Digit Email OTP / Lost Link Recovery -->
         <template x-if="authForm.mode === 'OTP'">
           <div class="space-y-4">
             <div class="well-shaded text-xs text-[#374151]">
@@ -297,7 +294,6 @@
         </div>
       </template>
 
-      <!-- Single Public/Unlisted Book Detail + Abstract Form -->
       <template x-if="selectedPublicBook">
         <div class="space-y-6">
           <button @click="loadPublicHub()" class="btn-secondary">&larr; BACK TO ALL PUBLIC VOLUMES</button>
@@ -768,7 +764,7 @@
         </div>
       </template>
 
-      <!-- SUB-TAB: EMAIL TEMPLATES (WITH `{{AbstractComments}}`) -->
+      <!-- SUB-TAB: EMAIL TEMPLATES -->
       <template x-if="!isCreatingBook && currentEditorBook && editorSubTab === 'TEMPLATES'">
         <div class="grid grid-cols-1 md:grid-cols-3 gap-6">
           <div class="panel-frame">
@@ -831,12 +827,12 @@
         </div>
       </template>
 
-      <!-- SUB-TAB: COMPLETE ABSTRACT REVIEW, CHAPTERS & PEER REVIEWS PIPELINE -->
+      <!-- SUB-TAB: COMPLETE ABSTRACT REVIEW, SMART EXCEL IMPORTER & CHAPTERS PIPELINE -->
       <template x-if="!isCreatingBook && currentEditorBook && editorSubTab === 'WORKFLOW'">
         <div class="space-y-5">
-          <!-- Stage Switcher Bar -->
+          <!-- Stage Switcher Bar + Template & Import Controls -->
           <div class="panel-frame bg-white p-3 flex flex-wrap items-center justify-between gap-3">
-            <div class="flex gap-2">
+            <div class="flex flex-wrap gap-2">
               <button
                 @click="workflowPane = 'ABSTRACTS'"
                 :class="workflowPane === 'ABSTRACTS' ? 'btn-primary' : 'btn-secondary'"
@@ -851,6 +847,9 @@
               </button>
             </div>
             <div class="flex flex-wrap gap-2">
+              <button @click="downloadExcelAbstractTemplate()" class="btn-secondary">
+                &darr; DOWNLOAD .XLSX TEMPLATE
+              </button>
               <label class="btn-secondary cursor-pointer">
                 &uarr; IMPORT EXCEL (.XLSX) ABSTRACTS
                 <input type="file" accept=".xlsx,.xls,.csv" @change="handleExcelFilePicked($event)" class="hidden" />
@@ -886,7 +885,6 @@
             <div class="divide-y-2 divide-black zebra-list">
               <template x-for="abs in filteredBookAbstracts" :key="abs.abstractId">
                 <div class="p-5 space-y-4">
-                  <!-- Abstract Header Row -->
                   <div class="flex flex-wrap items-start justify-between gap-3">
                     <div>
                       <div class="flex flex-wrap items-center gap-2 mb-1.5">
@@ -911,7 +909,6 @@
                         class="btn-secondary py-1.5 px-3 text-xs"
                         x-text="expandedAbstractId === abs.abstractId ? 'CLOSE REVIEW PANEL' : 'INSPECT &amp; REVIEW ABSTRACT'"
                       ></button>
-                      <!-- Final Decision Buttons: Restricted to Lead Editor (`isGlobalAdmin`) -->
                       <template x-if="workspace && workspace.isGlobalAdmin && abs.status === 'SUBMITTED'">
                         <button @click="openAbstractTriageModal(abs, 'INVITE')" class="btn-primary py-1.5 px-3 text-xs">
                           FINAL ACCEPT &amp; INVITE
@@ -930,7 +927,6 @@
                     </div>
                   </div>
 
-                  <!-- Quick Summary Pills of Co-Editor Recommendations (visible even when collapsed) -->
                   <template x-if="abs.abstractReviews && abs.abstractReviews.length > 0 && expandedAbstractId !== abs.abstractId">
                     <div class="flex flex-wrap gap-2 pt-1">
                       <template x-for="er in abs.abstractReviews" :key="er.editorEmail">
@@ -941,14 +937,14 @@
 
                   <!-- Expanded Abstract Inspection & Co-Editor Review Component -->
                   <template x-if="expandedAbstractId === abs.abstractId">
-                    <div class="grid grid-cols-1 lg:grid-cols-2 gap-4 pt-2 border-t border-black">
-                      <!-- Left Column: Submitted Abstract Fields -->
+                    <div class="grid grid-cols-1 lg:grid-cols-2 gap-4 pt-3 border-t border-black">
+                      <!-- Left Column: Ordered Submitted / Imported Abstract Fields -->
                       <div class="well-accent-left space-y-3 text-xs">
-                        <div class="font-mono-code uppercase font-bold text-black border-b border-black pb-1">Submitted Abstract Content</div>
-                        <template x-for="(val, fid) in abs.customFields" :key="fid">
+                        <div class="font-mono-code uppercase font-bold text-black border-b border-black pb-1">Submitted / Imported Proposal Details</div>
+                        <template x-for="item in orderedAbstractEntries(abs)" :key="item.id">
                           <div>
-                            <span class="font-mono-code uppercase font-bold text-[#374151]" x-text="resolveFieldLabel(currentEditorBook, fid, 'abstractSchema') + ':'"></span>
-                            <p class="whitespace-pre-line mt-0.5 text-sm text-black bg-white border border-gray-400 p-2" x-text="val || '—'"></p>
+                            <div class="font-mono-code uppercase font-bold text-[#111111] mb-1" x-text="item.label"></div>
+                            <div class="whitespace-pre-line text-sm text-black bg-white border border-black p-2.5 leading-relaxed" x-text="item.value"></div>
                           </div>
                         </template>
                       </div>
@@ -960,7 +956,6 @@
                           <span class="badge badge-subtle" x-text="workspace?.isGlobalAdmin ? 'LEAD EDITOR' : 'CO-EDITOR'"></span>
                         </div>
 
-                        <!-- Logged Co-Editor / Lead Editor Evaluations -->
                         <template x-if="abs.abstractReviews && abs.abstractReviews.length > 0">
                           <div class="space-y-2">
                             <div class="font-mono-code uppercase font-semibold text-[11px] text-[#525252]">Logged Editorial Reviews:</div>
@@ -987,7 +982,6 @@
                           </div>
                         </template>
 
-                        <!-- Form to Add / Update My Editorial Review -->
                         <template x-if="abs.status === 'SUBMITTED'">
                           <div class="space-y-3 border-t border-black pt-3">
                             <div>
@@ -1022,7 +1016,6 @@
                           </div>
                         </template>
 
-                        <!-- Sent Decision Comments Archive -->
                         <template x-if="abs.status !== 'SUBMITTED' && abs.decisionCommentsToAuthor">
                           <div class="well-accent-left">
                             <div class="font-mono-code uppercase font-bold text-[11px]">Sent Decision Comments to Author:</div>
@@ -1090,7 +1083,6 @@
                     </template>
                   </div>
 
-                  <!-- Expanded Chapter Management Panel -->
                   <template x-if="!ms.coiLocked && expandedMsId === ms.submissionId">
                     <div class="well-accent-left space-y-4 mt-2">
                       <div class="flex flex-wrap items-center justify-between gap-2 border-b border-black pb-3">
@@ -1696,7 +1688,7 @@
   </main>
 
   <!-- ===================================================================== -->
-  <!-- MODAL 0 (NEW): ACCOUNT PASSWORD & PORTAL ACTION-LINK BASE URL         -->
+  <!-- MODAL 0: ACCOUNT PASSWORD & PORTAL ACTION-LINK BASE URL               -->
   <!-- ===================================================================== -->
   <div x-show="accountModal.open" x-cloak class="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
     <div class="panel-frame max-w-lg w-full max-h-[92vh] overflow-y-auto">
@@ -1705,7 +1697,6 @@
         <button @click="accountModal.open = false" class="badge hover:bg-gray-200 cursor-pointer">CLOSE [X]</button>
       </div>
       <div class="p-6 space-y-6">
-        <!-- Password Setup / Update -->
         <div class="space-y-3">
           <div class="flex items-center justify-between border-b border-black pb-1.5">
             <span class="font-mono-code text-xs uppercase font-bold">Set / Change Sign-In Password</span>
@@ -1727,7 +1718,6 @@
           <button @click="saveUserPassword()" :disabled="loading" class="btn-primary">SAVE PASSWORD</button>
         </div>
 
-        <!-- Global Admin Portal Base URL (`FRONTEND_URL` for `{{ActionLink}}`) -->
         <template x-if="workspace && workspace.isGlobalAdmin">
           <div class="border-t-2 border-black pt-5 space-y-3">
             <div class="font-mono-code text-xs uppercase font-bold border-b border-black pb-1.5">
@@ -1750,58 +1740,141 @@
   </div>
 
   <!-- ===================================================================== -->
-  <!-- MODAL 1: EXCEL (.XLSX) COLUMN MAPPER                                  -->
+  <!-- MODAL 1 (v2.3 UPGRADED): SMART EXCEL (.XLSX) AUTO-SCHEMA IMPORTER     -->
   <!-- ===================================================================== -->
   <div x-show="excelImportModal.open" x-cloak class="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
-    <div class="panel-frame max-w-2xl w-full max-h-[92vh] overflow-y-auto">
+    <div class="panel-frame max-w-3xl w-full max-h-[92vh] overflow-y-auto">
       <div class="panel-header-dark">
         <div>
-          <h3 class="font-mono-code text-xs uppercase font-bold">Map Excel Columns to Volume Abstract Schema</h3>
-          <p class="text-[11px] text-gray-300" x-text="excelImportModal.filename + ' — ' + excelImportModal.rawRows.length + ' rows detected'"></p>
+          <h3 class="font-mono-code text-xs uppercase font-bold">Smart Excel Importer — Auto-Schema &amp; Author Grouping</h3>
+          <p class="text-[11px] text-gray-300" x-text="excelImportModal.filename + ' — ' + excelImportModal.rawRows.length + ' data row(s) detected'"></p>
         </div>
         <button @click="excelImportModal.open = false" class="badge hover:bg-gray-200 cursor-pointer">CLOSE [X]</button>
       </div>
-      <div class="p-6 space-y-4">
-        <div class="space-y-3 text-xs">
-          <div class="grid grid-cols-2 gap-3 items-center well-shaded">
-            <span class="font-mono-code uppercase font-bold">Chapter Title (Anchor) *</span>
+
+      <div class="p-6 space-y-5 text-xs">
+        <!-- Duplicate Row Alert (if detected) -->
+        <template x-if="excelImportModal.duplicateRowNumbers.length > 0">
+          <div class="border-2 border-black bg-[#F3F4F6] p-3.5 space-y-2">
+            <div class="flex items-center gap-2">
+              <span class="badge badge-inverted">DUPLICATE SUBMISSIONS DETECTED</span>
+              <span class="font-mono-code" x-text="'Excel Row(s): ' + excelImportModal.duplicateRowNumbers.join(', ')"></span>
+            </div>
+            <label class="flex items-center gap-2 font-semibold cursor-pointer">
+              <input type="checkbox" x-model="excelImportModal.skipDuplicates" class="w-4 h-4 accent-black" />
+              Automatically skip duplicate (Same Email + Chapter Title) rows during import
+            </label>
+          </div>
+        </template>
+
+        <!-- 1. Locked System Anchor Columns -->
+        <div class="well-shaded space-y-3">
+          <div class="font-mono-code uppercase font-bold border-b border-black pb-1">1. Core Anchor Columns (Required)</div>
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-2.5 items-center">
+            <span class="font-semibold">Proposed Chapter Title *</span>
             <select x-model="excelImportModal.columnMap.chapterTitle" class="input-mono text-xs">
               <option value="">-- Select Column --</option>
               <template x-for="h in excelImportModal.headers" :key="h"><option :value="h" x-text="h"></option></template>
             </select>
-          </div>
-          <div class="grid grid-cols-2 gap-3 items-center well-shaded">
-            <span class="font-mono-code uppercase font-bold">Corresponding Author Name *</span>
+
+            <span class="font-semibold">Corresponding Author Name *</span>
             <select x-model="excelImportModal.columnMap.corrAuthorName" class="input-mono text-xs">
               <option value="">-- Select Column --</option>
               <template x-for="h in excelImportModal.headers" :key="h"><option :value="h" x-text="h"></option></template>
             </select>
-          </div>
-          <div class="grid grid-cols-2 gap-3 items-center well-shaded">
-            <span class="font-mono-code uppercase font-bold">Corresponding Author Email *</span>
+
+            <span class="font-semibold">Corresponding Author Email *</span>
             <select x-model="excelImportModal.columnMap.corrAuthorEmail" class="input-mono text-xs">
               <option value="">-- Select Column --</option>
               <template x-for="h in excelImportModal.headers" :key="h"><option :value="h" x-text="h"></option></template>
             </select>
           </div>
-          <template x-for="field in (currentEditorBook?.abstractSchema || []).filter(f => !f.archived && f.type !== 'section_header')" :key="field.id">
-            <div class="grid grid-cols-2 gap-3 items-center border-t border-gray-300 pt-2">
-              <span x-text="field.label + ' (' + field.id + ')'"></span>
-              <select x-model="excelImportModal.columnMap.custom[field.id]" class="input-mono text-xs">
-                <option value="">-- Leave Blank / Unmapped --</option>
-                <template x-for="h in excelImportModal.headers" :key="h"><option :value="h" x-text="h"></option></template>
-              </select>
-            </div>
-          </template>
         </div>
-        <label class="flex items-center gap-2 text-xs pt-2 cursor-pointer">
+
+        <!-- 2. Automatic `Author 1..N` Grouping Banner -->
+        <template x-if="excelImportModal.authorGrouping && excelImportModal.authorGrouping.detected">
+          <div class="well-accent-left space-y-2">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <span class="font-mono-code uppercase font-bold">
+                2. Multi-Author Columns Detected (Author <span x-text="excelImportModal.authorGrouping.slotNumbers.join(', ')"></span>)
+              </span>
+              <span class="badge badge-inverted">AUTO-GROUPED</span>
+            </div>
+            <p class="text-[#374151]">
+              Repeating <code>Author 1..N (Name, Email, Affiliation, Bio)</code> columns will be cleanly combined into structured <strong>Contributors &amp; Affiliations</strong> and <strong>Author Biographies</strong> boxes (blank author slots are skipped automatically).
+            </p>
+            <label class="flex items-center gap-2 font-semibold cursor-pointer">
+              <input type="checkbox" x-model="excelImportModal.authorGrouping.enabled" class="w-4 h-4 accent-black" />
+              Merge Author 1..N columns into clean Contributors &amp; Biographies sections
+            </label>
+          </div>
+        </template>
+
+        <!-- 3. Auto-Created Schema Fields from Spreadsheet Headers -->
+        <template x-if="excelImportModal.autoCreateFields && excelImportModal.autoCreateFields.length > 0">
+          <div class="border-2 border-black p-4 space-y-3 bg-white">
+            <div class="flex flex-wrap items-center justify-between gap-2 border-b border-black pb-2">
+              <div>
+                <span class="font-mono-code uppercase font-bold">3. Auto-Create Volume Fields from Excel Columns</span>
+                <p class="text-[11px] text-[#525252]">Checked columns below are automatically added to this book's Abstract Schema and displayed in structured boxes.</p>
+              </div>
+              <span class="badge badge-subtle" x-text="excelImportModal.autoCreateFields.filter(f => f.include).length + ' NEW FIELD(S)'"></span>
+            </div>
+
+            <div class="divide-y divide-gray-300 zebra-list border border-black">
+              <template x-for="af in excelImportModal.autoCreateFields" :key="af.id">
+                <div class="p-2.5 grid grid-cols-1 md:grid-cols-12 gap-2 items-center">
+                  <label class="md:col-span-5 flex items-center gap-2 font-mono-code font-semibold cursor-pointer truncate">
+                    <input type="checkbox" x-model="af.include" class="w-4 h-4 accent-black shrink-0" />
+                    <span class="truncate" :title="af.excelHeader" x-text="af.excelHeader"></span>
+                  </label>
+                  <div class="md:col-span-5">
+                    <input type="text" x-model="af.label" :disabled="!af.include" placeholder="Portal Display Heading" class="input-mono text-xs py-1" />
+                  </div>
+                  <div class="md:col-span-2">
+                    <select x-model="af.type" :disabled="!af.include" class="input-mono text-xs py-1">
+                      <option value="long_text">Paragraph</option>
+                      <option value="short_text">Short Text</option>
+                    </select>
+                  </div>
+                </div>
+              </template>
+            </div>
+
+            <template x-if="bookAbstracts.length === 0">
+              <label class="flex items-center gap-2 pt-1 font-semibold cursor-pointer">
+                <input type="checkbox" x-model="excelImportModal.replaceDefaultSchemaIfEmpty" class="w-4 h-4 accent-black" />
+                Replace unused default placeholder fields with this Excel sheet's exact structure
+              </label>
+            </template>
+          </div>
+        </template>
+
+        <!-- 4. Existing Schema Fields Mapping (shown if already matching or if keeping existing fields) -->
+        <template x-if="(currentEditorBook?.abstractSchema || []).filter(f => !f.archived && f.type !== 'section_header').length > 0 && (!excelImportModal.replaceDefaultSchemaIfEmpty || bookAbstracts.length > 0)">
+          <div class="well-shaded space-y-2.5">
+            <div class="font-mono-code uppercase font-bold border-b border-black pb-1">Existing Volume Form Fields</div>
+            <template x-for="field in (currentEditorBook?.abstractSchema || []).filter(f => !f.archived && f.type !== 'section_header')" :key="field.id">
+              <div class="grid grid-cols-1 md:grid-cols-2 gap-2 items-center">
+                <span x-text="field.label + ' (' + field.id + ')'"></span>
+                <select x-model="excelImportModal.columnMap.custom[field.id]" class="input-mono text-xs py-1">
+                  <option value="">-- Leave Blank / Auto-Handled --</option>
+                  <template x-for="h in excelImportModal.headers" :key="h"><option :value="h" x-text="h"></option></template>
+                </select>
+              </div>
+            </template>
+          </div>
+        </template>
+
+        <label class="flex items-center gap-2 pt-1 cursor-pointer">
           <input type="checkbox" x-model="excelImportModal.markReceiptPending" class="w-4 h-4 accent-black" />
           Flag <code>Receipt_Pending = TRUE</code> on imported rows
         </label>
-        <div class="flex justify-end gap-2 border-t border-black pt-3">
+
+        <div class="flex justify-end gap-2 border-t-2 border-black pt-4">
           <button @click="excelImportModal.open = false" class="btn-secondary">CANCEL</button>
           <button @click="executeExcelBatchImport()" :disabled="loading" class="btn-primary">
-            IMPORT <span x-text="excelImportModal.rawRows.length"></span> ABSTRACTS
+            SYNC SCHEMA &amp; IMPORT ABSTRACTS
           </button>
         </div>
       </div>
@@ -1818,7 +1891,6 @@
         <button @click="triageModal.open = false" class="badge hover:bg-gray-200 cursor-pointer">CLOSE [X]</button>
       </div>
       <div class="p-6 space-y-4">
-        <!-- Co-Editor Recommendations Reference Box -->
         <template x-if="triageModal.coEditorSummary && triageModal.coEditorSummary.length > 0">
           <div class="well-shaded space-y-1.5 text-xs">
             <div class="font-mono-code uppercase font-bold">Co-Editor Screening Summary:</div>
@@ -1847,7 +1919,6 @@
           </div>
         </template>
 
-        <!-- Abstract Review Comments to Author (`{{AbstractComments}}`) -->
         <div class="well-accent-left">
           <label class="block font-mono-code text-xs uppercase font-bold mb-1">
             Abstract Review Comments to Author (Replaces <code>{{AbstractComments}}</code> in Email)
@@ -2126,7 +2197,7 @@
 
   <footer class="border-t-2 border-black bg-[#111111] text-gray-300 mt-12">
     <div class="max-w-6xl mx-auto px-4 py-4 flex flex-wrap items-center justify-between text-xs font-mono-code">
-      <span>LIGHTWEIGHT EDITED VOLUME MANAGEMENT SYSTEM (v2.2)</span>
+      <span>LIGHTWEIGHT EDITED VOLUME MANAGEMENT SYSTEM (v2.3)</span>
       <span>DOUBLE-BLIND PEER REVIEW</span>
     </div>
   </footer>
