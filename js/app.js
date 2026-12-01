@@ -1,5 +1,5 @@
 /**
- * LEVMS v2.1 — Complete Alpine.js Application Store (Phases 1, 2 & 3)
+ * LEVMS v2.1 — Complete Final Alpine.js Application Store (Phases 1–4)
  */
 document.addEventListener('alpine:init', () => {
   Alpine.data('levmsApp', () => ({
@@ -9,15 +9,18 @@ document.addEventListener('alpine:init', () => {
     banner: { type: '', text: '' },
 
     // Navigation & Auth State
-    activeTopView: 'PUBLIC', // 'PUBLIC' | 'LOGIN' | 'EDITOR' | 'AUTHOR' | 'REVIEWER'
+    activeTopView: 'PUBLIC', // 'PUBLIC' | 'LOGIN' | 'DECLINE_PROMPT' | 'EDITOR' | 'AUTHOR' | 'REVIEWER'
     workspace: null,
     mailQuotaRemaining: null,
 
     // Login / 6-Digit OTP State
-    authForm: {
-      email: '',
-      otp: '',
-      otpStep: false
+    authForm: { email: '', otp: '', otpStep: false },
+
+    // Zero-Login One-Click Decline Prompt State
+    declinePrompt: {
+      rawToken: '',
+      altSuggestions: '',
+      completed: false
     },
 
     // Public Hub & Dynamic Abstract Form State
@@ -25,7 +28,7 @@ document.addEventListener('alpine:init', () => {
     selectedPublicBook: null,
     publicAbsForm: {
       renderedAt: 0,
-      websiteUrl: '', // CSS-hidden honeypot
+      websiteUrl: '',
       corrAuthorName: '',
       corrAuthorEmail: '',
       chapterTitle: '',
@@ -37,8 +40,9 @@ document.addEventListener('alpine:init', () => {
     // Editor Workspace State
     editorBooks: [],
     activeBookId: '',
-    editorSubTab: 'SETTINGS', // 'SETTINGS' | 'COEDITORS' | 'ABS_BUILDER' | 'REV_BUILDER' | 'TEMPLATES' | 'WORKFLOW'
+    editorSubTab: 'SETTINGS', // 'SETTINGS' | 'COEDITORS' | 'ABS_BUILDER' | 'REV_BUILDER' | 'TEMPLATES' | 'WORKFLOW' | 'AUDIT'
     workflowPane: 'ABSTRACTS', // 'ABSTRACTS' | 'MANUSCRIPTS'
+    expandedMsId: '',
 
     // Book Form State
     isCreatingBook: false,
@@ -69,7 +73,7 @@ document.addEventListener('alpine:init', () => {
     emailTemplates: [],
     editingTemplate: null,
 
-    // Phase 3: Editor Abstract Triage, Excel Importer & Chapter Overview State
+    // Abstracts, Excel Importer & Manuscripts State
     bookAbstracts: [],
     abstractStatusFilter: 'ALL',
     expandedAbstractId: '',
@@ -83,7 +87,7 @@ document.addEventListener('alpine:init', () => {
     },
     triageModal: {
       open: false,
-      mode: 'ABSTRACT_INVITE', // 'ABSTRACT_INVITE' | 'ABSTRACT_REJECT' | 'DIRECT_INVITE'
+      mode: 'ABSTRACT_INVITE',
       abstractId: '',
       corrAuthorName: '',
       corrAuthorEmail: '',
@@ -94,18 +98,51 @@ document.addEventListener('alpine:init', () => {
       body: ''
     },
     bookManuscripts: [],
-    coiAssignModal: {
-      open: false,
-      submissionId: '',
-      handlingEditorEmail: ''
-    },
-    extendModal: {
-      open: false,
-      submissionId: '',
-      manuscriptDueDate: ''
-    },
+    coiAssignModal: { open: false, submissionId: '', handlingEditorEmail: '' },
+    extendModal: { open: false, submissionId: '', manuscriptDueDate: '' },
 
-    // Phase 3: Invited Corresponding Author Portal State
+    // Phase 4: Editor Reviewer Invite, Reminder & Decision Modals + Audit Log
+    reviewerInviteModal: {
+      open: false,
+      submissionId: '',
+      chapterTitle: '',
+      version: 1,
+      reviewerName: '',
+      reviewerEmail: '',
+      reviewerAffiliation: '',
+      acceptDueDate: '',
+      reviewDueDate: '',
+      cc: '',
+      subject: '',
+      body: ''
+    },
+    reviewerExtendModal: {
+      open: false,
+      reviewId: '',
+      reviewerName: '',
+      reviewerEmail: '',
+      status: '',
+      acceptDueDate: '',
+      reviewDueDate: ''
+    },
+    decisionModal: {
+      open: false,
+      submissionId: '',
+      chapterTitle: '',
+      version: 1,
+      corrAuthorEmail: '',
+      decision: 'MINOR_REVISION', // 'ACCEPT' | 'MINOR_REVISION' | 'MAJOR_REVISION' | 'REJECT'
+      manuscriptDueDate: '',
+      availableTrackedReviews: [],
+      attachReviewIds: [],
+      cc: '',
+      subject: '',
+      body: ''
+    },
+    auditLogs: [],
+    auditSearch: '',
+
+    // Author Portal State
     mySubmissions: [],
     activeAuthorSubId: '',
     authorUploadForm: {
@@ -123,15 +160,22 @@ document.addEventListener('alpine:init', () => {
       anonymityConfirmed: false,
       trackedChangesWarning: false,
       trackedChangesAcceptedOverride: false,
-      scrubbedFiles: {
-        blind: null,      // { filename, base64, hadTrackedOrComments }
-        titlePage: null,  // { filename, base64 } (unscrubbed editor-only title page)
-        response: null,   // { filename, base64, hadTrackedOrComments }
-        checklist: null   // { filename, base64, hadTrackedOrComments }
-      }
+      scrubbedFiles: { blind: null, titlePage: null, response: null, checklist: null }
     },
 
-    // Reusable Preview & Send Email Modal
+    // Phase 4: Double-Blind Reviewer Portal State
+    myReviews: [],
+    activeReviewId: '',
+    reviewForm: {
+      customCriteria: {},
+      recommendation: '',
+      commentsToAuthor: '',
+      commentsToEditor: '',
+      trackedFile: null // { filename, base64 }
+    },
+    portalDeclineNotes: '',
+
+    // Generic Preview & Send Email Modal
     emailModal: {
       open: false,
       bookId: '',
@@ -150,12 +194,29 @@ document.addEventListener('alpine:init', () => {
       const target = params.get('target') || '';
       const directBookRef = params.get('book');
 
+      // 1a. One-Click Decline Link (zero login needed — prompts optional alternative reviewers)
+      if (magicToken && target === 'review_decline') {
+        this.declinePrompt = { rawToken: magicToken, altSuggestions: '', completed: false };
+        this.activeTopView = 'DECLINE_PROMPT';
+        window.history.replaceState({}, document.title, window.location.pathname);
+        return;
+      }
+
+      // 1b. One-Click Accept Review Link -> auto-accepts, stores session, opens Review Portal
+      if (magicToken && target === 'review_accept') {
+        await this.consumeOneClickReviewAccept(magicToken);
+        window.history.replaceState({}, document.title, window.location.pathname);
+        return;
+      }
+
+      // 1c. Author / Reviewer Portal Magic Links
       if (magicToken) {
         await this.consumeMagicLink(magicToken, target);
         window.history.replaceState({}, document.title, window.location.pathname);
         return;
       }
 
+      // 2. Restore Existing Session
       const savedSession = localStorage.getItem(this.config.STORAGE_KEYS.SESSION);
       if (savedSession) {
         try {
@@ -170,12 +231,14 @@ document.addEventListener('alpine:init', () => {
         }
       }
 
+      // 3. Direct Unlisted/Public Book Link (`?book=EMI27`)
       if (directBookRef) {
         this.activeTopView = 'PUBLIC';
         await this.openPublicBook(directBookRef);
         return;
       }
 
+      // 4. Default View
       if (this.workspace && this.workspace.availableWorkspaces.length > 0) {
         const savedTab = localStorage.getItem(this.config.STORAGE_KEYS.ACTIVE_WORKSPACE);
         if (savedTab && this.workspace.availableWorkspaces.includes(savedTab)) {
@@ -225,8 +288,23 @@ document.addEventListener('alpine:init', () => {
       return this.bookAbstracts.filter(a => a.status === this.abstractStatusFilter);
     },
 
+    get filteredAuditLogs() {
+      const q = this.auditSearch.trim().toLowerCase();
+      if (!q) return this.auditLogs;
+      return this.auditLogs.filter(l =>
+        l.eventType.toLowerCase().includes(q) ||
+        l.targetId.toLowerCase().includes(q) ||
+        l.actorEmail.toLowerCase().includes(q) ||
+        l.summary.toLowerCase().includes(q)
+      );
+    },
+
     get currentAuthorSubmission() {
       return this.mySubmissions.find(s => s.submissionId === this.activeAuthorSubId) || null;
+    },
+
+    get currentReviewAssignment() {
+      return this.myReviews.find(r => r.reviewId === this.activeReviewId) || null;
     },
 
     defaultDatePlusDays(days) {
@@ -239,9 +317,9 @@ document.addEventListener('alpine:init', () => {
       this.showInfo('Copied to clipboard: ' + txt);
     },
 
-    resolveFieldLabel(book, fieldId) {
-      if (!book || !Array.isArray(book.abstractSchema)) return fieldId;
-      const found = book.abstractSchema.find(f => f.id === fieldId);
+    resolveFieldLabel(book, fieldId, schemaKey = 'abstractSchema') {
+      if (!book || !Array.isArray(book[schemaKey])) return fieldId;
+      const found = book[schemaKey].find(f => f.id === fieldId);
       return found ? found.label : fieldId;
     },
 
@@ -311,7 +389,6 @@ document.addEventListener('alpine:init', () => {
     async submitPublicAbstractForm() {
       this.clearBanner();
       if (!this.selectedPublicBook) return;
-
       const elapsedMs = Date.now() - (this.publicAbsForm.renderedAt || 0);
       try {
         this.setLoading(true, 'Submitting abstract...');
@@ -351,7 +428,7 @@ document.addEventListener('alpine:init', () => {
     },
 
     // ========================================================================
-    // AUTHENTICATION, OTP RECOVERY & MULTI-ROLE SWITCHER
+    // AUTHENTICATION, ONE-CLICK ACCEPT/DECLINE & MULTI-ROLE SWITCHER
     // ========================================================================
 
     applyAuthenticatedWorkspace(ws, quota) {
@@ -413,6 +490,46 @@ document.addEventListener('alpine:init', () => {
       }
     },
 
+    async consumeOneClickReviewAccept(rawToken) {
+      try {
+        this.setLoading(true, 'Accepting peer-review invitation & opening workspace...');
+        const res = await LevmsApi.call('respondReviewerInvite', {
+          token: rawToken,
+          decision: 'ACCEPT',
+          sessionToken: ''
+        });
+        localStorage.setItem(this.config.STORAGE_KEYS.SESSION, res.sessionToken);
+        this.applyAuthenticatedWorkspace(res.workspace, null);
+        this.activeReviewId = res.reviewId || '';
+        await this.switchWorkspace('REVIEWER');
+        this.showInfo('Thank you for accepting this peer review. You can download the anonymized manuscript below.');
+      } catch (err) {
+        this.activeTopView = 'LOGIN';
+        this.showError(err);
+      } finally {
+        this.setLoading(false);
+      }
+    },
+
+    async submitOneClickDecline() {
+      this.clearBanner();
+      try {
+        this.setLoading(true, 'Recording decline & revoking invitation token...');
+        await LevmsApi.call('respondReviewerInvite', {
+          token: this.declinePrompt.rawToken,
+          decision: 'DECLINE',
+          altSuggestions: this.declinePrompt.altSuggestions,
+          sessionToken: ''
+        });
+        this.declinePrompt.completed = true;
+        this.showInfo('Your response has been recorded and your invitation token has been removed.');
+      } catch (err) {
+        this.showError(err);
+      } finally {
+        this.setLoading(false);
+      }
+    },
+
     async consumeMagicLink(rawToken, target) {
       try {
         this.setLoading(true, 'Verifying invitation link...');
@@ -428,6 +545,7 @@ document.addEventListener('alpine:init', () => {
           this.activeAuthorSubId = res.matchedContext.submissionId || '';
           await this.switchWorkspace('AUTHOR');
         } else if (res.matchedContext && res.matchedContext.role === 'REVIEWER') {
+          this.activeReviewId = res.matchedContext.reviewId || '';
           await this.switchWorkspace('REVIEWER');
         } else if (this.workspace.availableWorkspaces.length > 0) {
           await this.switchWorkspace(this.workspace.availableWorkspaces[0]);
@@ -449,6 +567,8 @@ document.addEventListener('alpine:init', () => {
         await this.loadEditorBooks();
       } else if (roleTab === 'AUTHOR') {
         await this.loadAuthorPortal();
+      } else if (roleTab === 'REVIEWER') {
+        await this.loadReviewerPortal();
       }
     },
 
@@ -463,13 +583,14 @@ document.addEventListener('alpine:init', () => {
         this.workspace = null;
         this.editorBooks = [];
         this.mySubmissions = [];
+        this.myReviews = [];
         this.setLoading(false);
         await this.loadPublicHub();
       }
     },
 
     // ========================================================================
-    // EDITOR WORKSPACE: BOOK SETTINGS, CO-EDITORS, BUILDERS & TEMPLATES
+    // EDITOR WORKSPACE: SETTINGS, CO-EDITORS, FORM BUILDERS & TEMPLATES
     // ========================================================================
 
     async loadEditorBooks() {
@@ -566,6 +687,8 @@ document.addEventListener('alpine:init', () => {
         await this.loadEmailTemplates();
       } else if (tab === 'WORKFLOW') {
         await this.loadEditorWorkflowData();
+      } else if (tab === 'AUDIT') {
+        await this.loadBookAuditLog();
       }
     },
 
@@ -687,12 +810,8 @@ document.addEventListener('alpine:init', () => {
       const hasExistingData = this.editorSubTab === 'ABS_BUILDER'
         ? (book && book.stats.abstracts > 0)
         : (book && book.stats.manuscripts > 0);
-
-      if (hasExistingData) {
-        this.builderFields[idx].archived = !this.builderFields[idx].archived;
-      } else {
-        this.builderFields.splice(idx, 1);
-      }
+      if (hasExistingData) this.builderFields[idx].archived = !this.builderFields[idx].archived;
+      else this.builderFields.splice(idx, 1);
       this.builderDirty = true;
     },
 
@@ -763,13 +882,13 @@ document.addEventListener('alpine:init', () => {
     },
 
     // ========================================================================
-    // PHASE 3: EDITOR WORKFLOW — ABSTRACTS, EXCEL MAPPER & MANUSCRIPTS
+    // EDITOR WORKFLOW: ABSTRACTS, EXCEL IMPORTER, REVIEWS & DECISIONS
     // ========================================================================
 
     async loadEditorWorkflowData() {
       if (!this.activeBookId) return;
       try {
-        this.setLoading(true, 'Loading volume abstracts & manuscripts...');
+        this.setLoading(true, 'Loading abstracts, manuscripts & peer reviews...');
         const [absRes, msRes, tplRes, coEdRes] = await Promise.all([
           LevmsApi.call('listBookAbstracts', { bookId: this.activeBookId }),
           LevmsApi.call('listBookManuscripts', { bookId: this.activeBookId }),
@@ -793,20 +912,27 @@ document.addEventListener('alpine:init', () => {
       }
     },
 
-    // --- Excel Importer ---
+    async loadBookAuditLog() {
+      if (!this.activeBookId) return;
+      try {
+        this.setLoading(true, 'Loading volume audit log...');
+        const res = await LevmsApi.call('listAuditLog', { bookId: this.activeBookId });
+        this.auditLogs = res.logs || [];
+      } catch (err) {
+        this.showError(err);
+      } finally {
+        this.setLoading(false);
+      }
+    },
+
     async handleExcelFilePicked(event) {
       const file = event.target.files[0];
       event.target.value = '';
       if (!file || !this.currentEditorBook) return;
-
       try {
         this.setLoading(true, 'Reading Excel spreadsheet...');
         const parsed = await LevmsExcelImporter.parseSpreadsheet(file);
-        const suggested = LevmsExcelImporter.suggestColumnMap(
-          parsed.headers,
-          this.currentEditorBook.abstractSchema || []
-        );
-
+        const suggested = LevmsExcelImporter.suggestColumnMap(parsed.headers, this.currentEditorBook.abstractSchema || []);
         this.excelImportModal = {
           open: true,
           filename: file.name,
@@ -824,20 +950,15 @@ document.addEventListener('alpine:init', () => {
 
     async executeExcelBatchImport() {
       try {
-        const batchRows = LevmsExcelImporter.buildBatchRows(
-          this.excelImportModal.rawRows,
-          this.excelImportModal.columnMap
-        );
-        this.setLoading(true, 'Importing ' + batchRows.length + ' abstracts into Google Sheets...');
+        const batchRows = LevmsExcelImporter.buildBatchRows(this.excelImportModal.rawRows, this.excelImportModal.columnMap);
+        this.setLoading(true, 'Importing ' + batchRows.length + ' abstracts...');
         const res = await LevmsApi.call('importAbstractsBatch', {
           bookId: this.activeBookId,
           rows: batchRows,
           markReceiptPending: this.excelImportModal.markReceiptPending
         });
         this.bookAbstracts = res.abstracts || [];
-        if (this.currentEditorBook) {
-          this.currentEditorBook.stats.abstracts = this.bookAbstracts.length;
-        }
+        if (this.currentEditorBook) this.currentEditorBook.stats.abstracts = this.bookAbstracts.length;
         this.excelImportModal.open = false;
         this.showInfo('Imported ' + res.importedCount + ' abstracts from Excel.');
       } catch (err) {
@@ -847,7 +968,6 @@ document.addEventListener('alpine:init', () => {
       }
     },
 
-    // --- Abstract Triage & Direct Chapter Invite Modal ---
     findBookTemplate(triggerKey) {
       return this.emailTemplates.find(t => t.triggerKey === triggerKey) || { subjectTemplate: '', bodyTemplate: '' };
     },
@@ -855,8 +975,6 @@ document.addEventListener('alpine:init', () => {
     openAbstractTriageModal(abs, decision) {
       const isInvite = decision === 'INVITE';
       const tpl = this.findBookTemplate(isInvite ? 'ABS_ACCEPT_INVITE' : 'ABS_REJECT');
-      const dueDefault = this.defaultDatePlusDays(60);
-
       this.triageModal = {
         open: true,
         mode: isInvite ? 'ABSTRACT_INVITE' : 'ABSTRACT_REJECT',
@@ -864,7 +982,7 @@ document.addEventListener('alpine:init', () => {
         corrAuthorName: abs.corrAuthorName,
         corrAuthorEmail: abs.corrAuthorEmail,
         chapterTitle: abs.chapterTitle,
-        manuscriptDueDate: dueDefault,
+        manuscriptDueDate: this.defaultDatePlusDays(60),
         cc: '',
         subject: tpl.subjectTemplate,
         body: tpl.bodyTemplate
@@ -935,6 +1053,193 @@ document.addEventListener('alpine:init', () => {
               : 'Recorded abstract rejection and notified author.'
           );
         }
+      } catch (err) {
+        this.showError(err);
+      } finally {
+        this.setLoading(false);
+      }
+    },
+
+    // --- Phase 4: Reviewer Invitation, Reminder & Resend ---
+    openInviteReviewerModal(ms) {
+      const tpl = this.findBookTemplate('REV_INVITE');
+      let bodyWithAbstract = tpl.bodyTemplate;
+      if (ms.abstractText && !bodyWithAbstract.includes(ms.abstractText)) {
+        bodyWithAbstract += '\n\n--- CHAPTER ABSTRACT ---\n' + ms.abstractText;
+      }
+
+      this.reviewerInviteModal = {
+        open: true,
+        submissionId: ms.submissionId,
+        chapterTitle: ms.chapterTitle,
+        version: ms.currentVersion,
+        reviewerName: '',
+        reviewerEmail: '',
+        reviewerAffiliation: '',
+        acceptDueDate: this.defaultDatePlusDays(7),
+        reviewDueDate: this.defaultDatePlusDays(28),
+        cc: '',
+        subject: tpl.subjectTemplate,
+        body: bodyWithAbstract
+      };
+    },
+
+    async confirmInviteReviewer() {
+      try {
+        this.setLoading(true, 'Creating reviewer invitation & sending one-click links...');
+        const res = await LevmsApi.call('inviteReviewer', {
+          submissionId: this.reviewerInviteModal.submissionId,
+          reviewerName: this.reviewerInviteModal.reviewerName,
+          reviewerEmail: this.reviewerInviteModal.reviewerEmail,
+          reviewerAffiliation: this.reviewerInviteModal.reviewerAffiliation,
+          acceptDueDate: this.reviewerInviteModal.acceptDueDate,
+          reviewDueDate: this.reviewerInviteModal.reviewDueDate,
+          emailPayload: {
+            send: true,
+            to: this.reviewerInviteModal.reviewerEmail,
+            cc: this.reviewerInviteModal.cc,
+            subject: this.reviewerInviteModal.subject,
+            body: this.reviewerInviteModal.body
+          }
+        });
+        this.mailQuotaRemaining = res.remainingDailyQuota;
+        this.expandedMsId = this.reviewerInviteModal.submissionId;
+        this.reviewerInviteModal.open = false;
+        await this.loadEditorWorkflowData();
+        await this.refreshWorkspaceSummary();
+        this.showInfo('Reviewer invitation (' + res.reviewId + ') sent.');
+      } catch (err) {
+        this.showError(err);
+      } finally {
+        this.setLoading(false);
+      }
+    },
+
+    openReviewerExtendOrRemindModal(rev) {
+      this.reviewerExtendModal = {
+        open: true,
+        reviewId: rev.reviewId,
+        reviewerName: rev.reviewerName || rev.reviewerEmail,
+        reviewerEmail: rev.reviewerEmail,
+        status: rev.status,
+        acceptDueDate: rev.acceptDueDate || this.defaultDatePlusDays(7),
+        reviewDueDate: rev.reviewDueDate || this.defaultDatePlusDays(21)
+      };
+    },
+
+    async executeReviewerRefreshAndOpenEmail() {
+      try {
+        this.setLoading(true, 'Refreshing reviewer link & deadlines...');
+        const res = await LevmsApi.call('resendOrExtendInvite', {
+          reviewId: this.reviewerExtendModal.reviewId,
+          acceptDueDate: this.reviewerExtendModal.acceptDueDate,
+          reviewDueDate: this.reviewerExtendModal.reviewDueDate
+        });
+        this.reviewerExtendModal.open = false;
+        await this.loadEditorWorkflowData();
+
+        const mc = res.mergeContext;
+        const triggerKey = res.status === 'ACCEPTED' ? 'REV_REMINDER' : 'REV_INVITE';
+        const tpl = this.findBookTemplate(triggerKey);
+
+        const replaceAllTags = (str) => String(str || '')
+          .replace(/\{\{RecipientName\}\}/g, mc.RecipientName)
+          .replace(/\{\{BookCode\}\}/g, mc.BookCode)
+          .replace(/\{\{BookTitle\}\}/g, mc.BookTitle)
+          .replace(/\{\{ChapterTitle\}\}/g, mc.ChapterTitle)
+          .replace(/\{\{SubmissionID\}\}/g, mc.SubmissionID)
+          .replace(/\{\{AcceptDeadline\}\}/g, mc.AcceptDeadline)
+          .replace(/\{\{ReviewDeadline\}\}/g, mc.ReviewDeadline)
+          .replace(/\{\{ActionLink\}\}/g, mc.ActionLink)
+          .replace(/\{\{AcceptLink\}\}/g, mc.AcceptLink)
+          .replace(/\{\{DeclineLink\}\}/g, mc.DeclineLink);
+
+        this.openEmailPreviewModal({
+          bookId: this.activeBookId,
+          targetId: this.reviewerExtendModal.reviewId,
+          to: mc.RecipientEmail,
+          cc: '',
+          subject: replaceAllTags(tpl.subjectTemplate),
+          body: replaceAllTags(tpl.bodyTemplate)
+        });
+      } catch (err) {
+        this.showError(err);
+      } finally {
+        this.setLoading(false);
+      }
+    },
+
+    // --- Phase 4: Editorial Decision Modal (Direct or Post-Review) ---
+    buildAnonymizedCommentsBlock(ms) {
+      const submitted = (ms.reviews || []).filter(r => r.version === ms.currentVersion && r.status === 'SUBMITTED');
+      if (submitted.length === 0) return '';
+      return submitted.map((r, i) => {
+        const label = 'REVIEWER ' + (i + 1) + ' (' + r.recommendation.replace('_', ' ') + ')';
+        return '=== ' + label + ' ===\n' + r.commentsToAuthor;
+      }).join('\n\n');
+    },
+
+    openEditorialDecisionModal(ms, initialDecision = 'MINOR_REVISION') {
+      const submittedWithFiles = (ms.reviews || []).filter(
+        r => r.version === ms.currentVersion && r.status === 'SUBMITTED' && r.hasTrackedFile
+      );
+      this.decisionModal = {
+        open: true,
+        submissionId: ms.submissionId,
+        chapterTitle: ms.chapterTitle,
+        version: ms.currentVersion,
+        corrAuthorEmail: ms.corrAuthorEmail,
+        decision: initialDecision,
+        manuscriptDueDate: this.defaultDatePlusDays(30),
+        availableTrackedReviews: submittedWithFiles,
+        attachReviewIds: submittedWithFiles.map(r => r.reviewId),
+        cc: (ms.coAuthors || []).map(ca => ca.email).filter(Boolean).join(', '),
+        subject: '',
+        body: ''
+      };
+      this.populateDecisionTemplateForChoice(ms);
+    },
+
+    populateDecisionTemplateForChoice(msRef) {
+      const ms = msRef || this.bookManuscripts.find(m => m.submissionId === this.decisionModal.submissionId);
+      if (!ms) return;
+      const d = this.decisionModal.decision;
+      const trigger = d === 'ACCEPT'
+        ? 'ED_DECISION_ACCEPT'
+        : (d === 'REJECT' ? 'ED_DECISION_REJECT' : 'ED_DECISION_RR');
+      const tpl = this.findBookTemplate(trigger);
+      const commentsBlock = this.buildAnonymizedCommentsBlock(ms);
+
+      this.decisionModal.subject = tpl.subjectTemplate;
+      this.decisionModal.body = tpl.bodyTemplate.replace(/\{\{ReviewerCommentsBlock\}\}/g, commentsBlock);
+    },
+
+    toggleAttachTrackedReview(reviewId) {
+      const idx = this.decisionModal.attachReviewIds.indexOf(reviewId);
+      if (idx === -1) this.decisionModal.attachReviewIds.push(reviewId);
+      else this.decisionModal.attachReviewIds.splice(idx, 1);
+    },
+
+    async confirmEditorialDecision() {
+      try {
+        this.setLoading(true, 'Recording editorial decision & sending personalized email...');
+        const res = await LevmsApi.call('recordEditorialDecision', {
+          submissionId: this.decisionModal.submissionId,
+          decision: this.decisionModal.decision,
+          manuscriptDueDate: this.decisionModal.manuscriptDueDate,
+          attachReviewIds: this.decisionModal.attachReviewIds,
+          emailPayload: {
+            send: true,
+            to: this.decisionModal.corrAuthorEmail,
+            cc: this.decisionModal.cc,
+            subject: this.decisionModal.subject,
+            body: this.decisionModal.body
+          }
+        });
+        this.mailQuotaRemaining = res.remainingDailyQuota;
+        this.decisionModal.open = false;
+        await this.loadEditorWorkflowData();
+        this.showInfo('Decision recorded (' + res.newStatus + ') for ' + res.submissionId + '.');
       } catch (err) {
         this.showError(err);
       } finally {
@@ -1061,7 +1366,7 @@ document.addEventListener('alpine:init', () => {
     },
 
     // ========================================================================
-    // PHASE 3: INVITED CORRESPONDING AUTHOR PORTAL (`v1` & `v2+` R&R)
+    // AUTHOR PORTAL (`v1` & `v2+` R&R)
     // ========================================================================
 
     async loadAuthorPortal() {
@@ -1106,12 +1411,7 @@ document.addEventListener('alpine:init', () => {
         anonymityConfirmed: false,
         trackedChangesWarning: false,
         trackedChangesAcceptedOverride: false,
-        scrubbedFiles: {
-          blind: null,
-          titlePage: null,
-          response: null,
-          checklist: null
-        }
+        scrubbedFiles: { blind: null, titlePage: null, response: null, checklist: null }
       };
     },
 
@@ -1123,17 +1423,12 @@ document.addEventListener('alpine:init', () => {
       this.authorUploadForm.coAuthors.splice(idx, 1);
     },
 
-    /**
-     * Runs client-side `JSZip` deep scrubber immediately when an Author selects a Blind `.docx`,
-     * R&R Response `.docx`, or Checklist `.docx` (Title Page stays unscrubbed for Editors).
-     */
     async handleAuthorDocxSelected(slot, event) {
       const file = event.target.files[0];
       if (!file) {
         this.authorUploadForm.scrubbedFiles[slot] = null;
         return;
       }
-
       if (!/\.docx$/i.test(file.name)) {
         event.target.value = '';
         return this.showError('Only Microsoft Word (.docx) files are accepted.');
@@ -1143,10 +1438,7 @@ document.addEventListener('alpine:init', () => {
         if (slot === 'titlePage') {
           this.setLoading(true, 'Preparing Title Page (.docx)...');
           const base64 = await LevmsApi.fileToBase64(file);
-          this.authorUploadForm.scrubbedFiles.titlePage = {
-            filename: file.name,
-            base64: base64
-          };
+          this.authorUploadForm.scrubbedFiles.titlePage = { filename: file.name, base64: base64 };
         } else {
           this.setLoading(true, 'Scrubbing hidden OOXML author properties in browser...');
           const scrubbed = await LevmsDocxScrubber.scrubFileToBase64(file, 'Author');
@@ -1155,7 +1447,6 @@ document.addEventListener('alpine:init', () => {
             base64: scrubbed.base64,
             hadTrackedOrComments: scrubbed.hadTrackedOrComments
           };
-
           if (slot === 'blind') {
             this.authorUploadForm.trackedChangesWarning = scrubbed.hadTrackedOrComments;
             this.authorUploadForm.trackedChangesAcceptedOverride = false;
@@ -1203,14 +1494,143 @@ document.addEventListener('alpine:init', () => {
     async authorWithdrawChapter() {
       const sub = this.currentAuthorSubmission;
       if (!sub) return;
-      if (!confirm('Are you sure you wish to withdraw chapter ' + sub.submissionId + '? This action closes your submission link.')) return;
-
+      if (!confirm('Withdraw chapter ' + sub.submissionId + '? This closes your submission link.')) return;
       try {
         this.setLoading(true, 'Withdrawing chapter submission...');
         await LevmsApi.call('withdrawSubmission', { submissionId: sub.submissionId });
         await this.loadAuthorPortal();
         await this.refreshWorkspaceSummary();
         this.showInfo('Chapter ' + sub.submissionId + ' has been withdrawn.');
+      } catch (err) {
+        this.showError(err);
+      } finally {
+        this.setLoading(false);
+      }
+    },
+
+    // ========================================================================
+    // PHASE 4: DOUBLE-BLIND REVIEWER PORTAL
+    // ========================================================================
+
+    async loadReviewerPortal() {
+      try {
+        this.setLoading(true, 'Loading your peer-review assignments...');
+        const res = await LevmsApi.call('listMyReviews');
+        this.myReviews = res.reviews || [];
+
+        if (this.myReviews.length > 0) {
+          const exists = this.myReviews.some(r => r.reviewId === this.activeReviewId);
+          const pickId = exists ? this.activeReviewId : this.myReviews[0].reviewId;
+          this.selectReviewAssignment(pickId);
+        } else {
+          this.activeReviewId = '';
+        }
+      } catch (err) {
+        this.showError(err);
+      } finally {
+        this.setLoading(false);
+      }
+    },
+
+    selectReviewAssignment(reviewId) {
+      this.activeReviewId = reviewId;
+      this.portalDeclineNotes = '';
+      const rev = this.currentReviewAssignment;
+      if (!rev) return;
+
+      const customInit = {};
+      (rev.reviewSchema || []).forEach(f => {
+        if (f.type === 'checkboxes') customInit[f.id] = [];
+        else if (f.type !== 'section_header') {
+          customInit[f.id] = (rev.savedResponses.customCriteria && rev.savedResponses.customCriteria[f.id]) || '';
+        }
+      });
+
+      this.reviewForm = {
+        customCriteria: customInit,
+        recommendation: rev.savedResponses.recommendation || '',
+        commentsToAuthor: rev.savedResponses.commentsToAuthor || '',
+        commentsToEditor: rev.savedResponses.commentsToEditor || '',
+        trackedFile: null
+      };
+    },
+
+    toggleReviewerCheckbox(fieldId, optValue) {
+      if (!Array.isArray(this.reviewForm.customCriteria[fieldId])) {
+        this.reviewForm.customCriteria[fieldId] = [];
+      }
+      const arr = this.reviewForm.customCriteria[fieldId];
+      const idx = arr.indexOf(optValue);
+      if (idx === -1) arr.push(optValue);
+      else arr.splice(idx, 1);
+    },
+
+    async respondFromReviewerPortal(decision) {
+      const rev = this.currentReviewAssignment;
+      if (!rev) return;
+      try {
+        this.setLoading(true, decision === 'ACCEPT' ? 'Accepting review...' : 'Declining review...');
+        await LevmsApi.call('respondReviewerInvite', {
+          reviewId: rev.reviewId,
+          decision: decision,
+          altSuggestions: this.portalDeclineNotes
+        });
+        await this.refreshWorkspaceSummary();
+        await this.loadReviewerPortal();
+        this.showInfo(decision === 'ACCEPT' ? 'Invitation accepted. You may now download the manuscript.' : 'Invitation declined.');
+      } catch (err) {
+        this.showError(err);
+      } finally {
+        this.setLoading(false);
+      }
+    },
+
+    async handleReviewerTrackedDocxSelected(event) {
+      const file = event.target.files[0];
+      if (!file) {
+        this.reviewForm.trackedFile = null;
+        return;
+      }
+      if (!/\.docx$/i.test(file.name)) {
+        event.target.value = '';
+        return this.showError('Only Microsoft Word (.docx) files are accepted.');
+      }
+
+      try {
+        this.setLoading(true, 'Scrubbing your name from Word Tracked Changes, people.xml & properties...');
+        const scrubbed = await LevmsDocxScrubber.scrubFileToBase64(file, 'Reviewer');
+        this.reviewForm.trackedFile = {
+          filename: file.name,
+          base64: scrubbed.base64
+        };
+      } catch (err) {
+        event.target.value = '';
+        this.reviewForm.trackedFile = null;
+        this.showError(err);
+      } finally {
+        this.setLoading(false);
+      }
+    },
+
+    async submitCompletedPeerReview() {
+      this.clearBanner();
+      const rev = this.currentReviewAssignment;
+      if (!rev) return;
+
+      if (!confirm('Submit your completed peer review for ' + rev.submissionId + '? Once submitted, the evaluation is locked.')) return;
+
+      try {
+        this.setLoading(true, 'Verifying anonymized review & saving...');
+        await LevmsApi.call('submitPeerReview', {
+          reviewId: rev.reviewId,
+          customCriteria: this.reviewForm.customCriteria,
+          recommendation: this.reviewForm.recommendation,
+          commentsToAuthor: this.reviewForm.commentsToAuthor,
+          commentsToEditor: this.reviewForm.commentsToEditor,
+          trackedFile: this.reviewForm.trackedFile
+        });
+        await this.loadReviewerPortal();
+        this.showInfo('Thank you! Your peer review for ' + rev.submissionId + ' has been recorded.');
       } catch (err) {
         this.showError(err);
       } finally {
