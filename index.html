@@ -43,38 +43,26 @@
       </div>
 
       <nav class="flex flex-wrap items-center gap-2">
-        <button
-          @click="loadPublicHub()"
-          :class="activeTopView === 'PUBLIC' ? 'btn-primary' : 'btn-secondary'"
-        >
+        <button @click="loadPublicHub()" :class="activeTopView === 'PUBLIC' ? 'btn-primary' : 'btn-secondary'">
           PUBLIC HUB
         </button>
 
         <template x-if="workspace">
           <div class="flex flex-wrap items-center gap-2">
             <template x-if="workspace.availableWorkspaces.includes('EDITOR')">
-              <button
-                @click="switchWorkspace('EDITOR')"
-                :class="activeTopView === 'EDITOR' ? 'btn-primary' : 'btn-secondary'"
-              >
+              <button @click="switchWorkspace('EDITOR')" :class="activeTopView === 'EDITOR' ? 'btn-primary' : 'btn-secondary'">
                 EDITOR WORKSPACE
               </button>
             </template>
 
             <template x-if="workspace.availableWorkspaces.includes('AUTHOR')">
-              <button
-                @click="switchWorkspace('AUTHOR')"
-                :class="activeTopView === 'AUTHOR' ? 'btn-primary' : 'btn-secondary'"
-              >
+              <button @click="switchWorkspace('AUTHOR')" :class="activeTopView === 'AUTHOR' ? 'btn-primary' : 'btn-secondary'">
                 MY SUBMISSIONS (<span x-text="workspace.counts.submissions"></span>)
               </button>
             </template>
 
             <template x-if="workspace.availableWorkspaces.includes('REVIEWER')">
-              <button
-                @click="switchWorkspace('REVIEWER')"
-                :class="activeTopView === 'REVIEWER' ? 'btn-primary' : 'btn-secondary'"
-              >
+              <button @click="switchWorkspace('REVIEWER')" :class="activeTopView === 'REVIEWER' ? 'btn-primary' : 'btn-secondary'">
                 MY REVIEWS (<span x-text="workspace.counts.reviews"></span>)
               </button>
             </template>
@@ -130,6 +118,37 @@
   <!-- MAIN CONTENT AREA                                                     -->
   <!-- ===================================================================== -->
   <main class="max-w-6xl w-full mx-auto px-4 py-6 flex-1" x-cloak>
+
+    <!-- 0. ZERO-LOGIN ONE-CLICK REVIEW DECLINE SCREEN -->
+    <section x-show="activeTopView === 'DECLINE_PROMPT'" class="max-w-lg mx-auto border border-black p-6 bg-white space-y-4">
+      <h1 class="text-lg font-bold uppercase border-b border-black pb-2">Decline Peer-Review Invitation</h1>
+
+      <template x-if="!declinePrompt.completed">
+        <div class="space-y-4">
+          <p class="text-xs text-[#525252] leading-relaxed">
+            Confirming below immediately marks this invitation as declined and removes your access token for this manuscript. Optionally, you may suggest 1–2 alternative scholars who might be suitable reviewers.
+          </p>
+          <div>
+            <label class="block font-mono-code text-xs uppercase font-semibold mb-1">Optional: Alternative Reviewer Suggestions (Name, Institution, Email)</label>
+            <textarea rows="3" maxlength="2000" x-model="declinePrompt.altSuggestions" placeholder="e.g., Dr. Alex Rivera (University of Leeds, a.rivera@leeds.ac.uk)" class="input-mono text-xs"></textarea>
+          </div>
+          <div class="flex gap-2">
+            <button @click="submitOneClickDecline()" :disabled="loading" class="btn-primary">
+              CONFIRM DECLINE &amp; REMOVE ACCESS
+            </button>
+            <button @click="loadPublicHub()" class="btn-secondary">CANCEL</button>
+          </div>
+        </div>
+      </template>
+
+      <template x-if="declinePrompt.completed">
+        <div class="space-y-3 bg-[#F5F5F5] border border-black p-4">
+          <span class="badge badge-inverted">INVITATION DECLINED</span>
+          <p class="text-sm">Thank you for letting the editorial team know promptly.</p>
+          <button @click="loadPublicHub()" class="btn-secondary">RETURN TO PUBLIC HUB</button>
+        </div>
+      </template>
+    </section>
 
     <!-- 1. LOGIN & SELF-SERVICE 6-DIGIT OTP RECOVERY VIEW -->
     <section x-show="activeTopView === 'LOGIN'" class="max-w-md mx-auto border border-black p-6 bg-white">
@@ -217,7 +236,6 @@
         </div>
       </template>
 
-      <!-- Single Public/Unlisted Book Page + Dynamic Abstract Form -->
       <template x-if="selectedPublicBook">
         <div class="space-y-6">
           <button @click="loadPublicHub()" class="btn-secondary">&larr; ALL PUBLIC VOLUMES</button>
@@ -244,7 +262,6 @@
             </template>
           </div>
 
-          <!-- Archived Notice -->
           <template x-if="!selectedPublicBook.acceptingAbstracts">
             <div class="border border-black p-6 bg-[#F5F5F5]">
               <span class="badge badge-inverted">ARCHIVED VOLUME</span>
@@ -252,7 +269,6 @@
             </div>
           </template>
 
-          <!-- Dynamic Abstract Submission Form (No Login Required) -->
           <template x-if="selectedPublicBook.acceptingAbstracts">
             <div class="border border-black p-6 bg-white">
               <div class="border-b border-black pb-3 mb-5 flex flex-wrap items-center justify-between gap-2">
@@ -263,7 +279,6 @@
                 <span class="badge">NO ACCOUNT REQUIRED</span>
               </div>
 
-              <!-- Post-Submit Confirmation Box -->
               <template x-if="publicAbsForm.submittedSuccessId">
                 <div class="border border-black p-5 bg-[#F5F5F5] space-y-3">
                   <div class="flex items-center gap-2">
@@ -273,21 +288,17 @@
                   <p class="text-sm">
                     Thank you. Your abstract proposal has been logged for editorial evaluation under reference <strong class="font-mono-code" x-text="publicAbsForm.submittedSuccessId"></strong>.
                   </p>
-                  <button @click="resetPublicAbstractForm(selectedPublicBook)" class="btn-secondary">
-                    SUBMIT ANOTHER ABSTRACT
-                  </button>
+                  <button @click="resetPublicAbstractForm(selectedPublicBook)" class="btn-secondary">SUBMIT ANOTHER ABSTRACT</button>
                 </div>
               </template>
 
               <template x-if="!publicAbsForm.submittedSuccessId">
                 <form @submit.prevent="submitPublicAbstractForm()" class="space-y-4">
-                  <!-- CSS-Hidden Honeypot Trap (Section 3.3) -->
                   <div class="hidden" aria-hidden="true">
-                    <label>Website URL (Leave Empty)</label>
+                    <label>Website URL</label>
                     <input type="text" tabindex="-1" autocomplete="off" x-model="publicAbsForm.websiteUrl" />
                   </div>
 
-                  <!-- Locked System Anchor Fields -->
                   <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
                     <div>
                       <label class="block font-mono-code text-xs uppercase font-semibold mb-1">Corresponding Author Full Name *</label>
@@ -304,7 +315,6 @@
                     <input type="text" required maxlength="500" x-model="publicAbsForm.chapterTitle" class="input-mono" />
                   </div>
 
-                  <!-- Dynamic Editor-Configured `f_xxxx` Fields -->
                   <template x-for="field in selectedPublicBook.abstractSchema" :key="field.id">
                     <div>
                       <template x-if="field.type === 'section_header'">
@@ -317,17 +327,10 @@
                       <template x-if="field.type === 'short_text'">
                         <div>
                           <label class="block font-mono-code text-xs uppercase font-semibold mb-1">
-                            <span x-text="field.label"></span>
-                            <span x-show="field.required">*</span>
+                            <span x-text="field.label"></span> <span x-show="field.required">*</span>
                           </label>
                           <p x-show="field.helper" class="text-xs text-[#525252] mb-1" x-text="field.helper"></p>
-                          <input
-                            type="text"
-                            :required="field.required"
-                            maxlength="5000"
-                            x-model="publicAbsForm.customFields[field.id]"
-                            class="input-mono"
-                          />
+                          <input type="text" :required="field.required" maxlength="5000" x-model="publicAbsForm.customFields[field.id]" class="input-mono" />
                         </div>
                       </template>
 
@@ -335,34 +338,24 @@
                         <div>
                           <div class="flex justify-between items-baseline mb-1">
                             <label class="font-mono-code text-xs uppercase font-semibold">
-                              <span x-text="field.label"></span>
-                              <span x-show="field.required">*</span>
+                              <span x-text="field.label"></span> <span x-show="field.required">*</span>
                             </label>
                             <span class="font-mono-code text-[11px] text-[#525252]" x-text="(publicAbsForm.customFields[field.id] || '').length + ' / 5000'"></span>
                           </div>
                           <p x-show="field.helper" class="text-xs text-[#525252] mb-1" x-text="field.helper"></p>
-                          <textarea
-                            rows="5"
-                            :required="field.required"
-                            maxlength="5000"
-                            x-model="publicAbsForm.customFields[field.id]"
-                            class="input-mono"
-                          ></textarea>
+                          <textarea rows="5" :required="field.required" maxlength="5000" x-model="publicAbsForm.customFields[field.id]" class="input-mono"></textarea>
                         </div>
                       </template>
 
                       <template x-if="field.type === 'dropdown'">
                         <div>
                           <label class="block font-mono-code text-xs uppercase font-semibold mb-1">
-                            <span x-text="field.label"></span>
-                            <span x-show="field.required">*</span>
+                            <span x-text="field.label"></span> <span x-show="field.required">*</span>
                           </label>
                           <p x-show="field.helper" class="text-xs text-[#525252] mb-1" x-text="field.helper"></p>
                           <select :required="field.required" x-model="publicAbsForm.customFields[field.id]" class="input-mono">
                             <option value="">-- Select --</option>
-                            <template x-for="opt in field.options" :key="opt">
-                              <option :value="opt" x-text="opt"></option>
-                            </template>
+                            <template x-for="opt in field.options" :key="opt"><option :value="opt" x-text="opt"></option></template>
                           </select>
                         </div>
                       </template>
@@ -370,21 +363,13 @@
                       <template x-if="field.type === 'radio'">
                         <div>
                           <label class="block font-mono-code text-xs uppercase font-semibold mb-1">
-                            <span x-text="field.label"></span>
-                            <span x-show="field.required">*</span>
+                            <span x-text="field.label"></span> <span x-show="field.required">*</span>
                           </label>
                           <p x-show="field.helper" class="text-xs text-[#525252] mb-1" x-text="field.helper"></p>
                           <div class="space-y-1">
                             <template x-for="opt in field.options" :key="opt">
                               <label class="flex items-center gap-2 text-sm cursor-pointer">
-                                <input
-                                  type="radio"
-                                  :name="field.id"
-                                  :value="opt"
-                                  :required="field.required"
-                                  x-model="publicAbsForm.customFields[field.id]"
-                                  class="accent-black"
-                                />
+                                <input type="radio" :name="field.id" :value="opt" :required="field.required" x-model="publicAbsForm.customFields[field.id]" class="accent-black" />
                                 <span x-text="opt"></span>
                               </label>
                             </template>
@@ -395,19 +380,13 @@
                       <template x-if="field.type === 'checkboxes'">
                         <div>
                           <label class="block font-mono-code text-xs uppercase font-semibold mb-1">
-                            <span x-text="field.label"></span>
-                            <span x-show="field.required">*</span>
+                            <span x-text="field.label"></span> <span x-show="field.required">*</span>
                           </label>
                           <p x-show="field.helper" class="text-xs text-[#525252] mb-1" x-text="field.helper"></p>
                           <div class="space-y-1">
                             <template x-for="opt in field.options" :key="opt">
                               <label class="flex items-center gap-2 text-sm cursor-pointer">
-                                <input
-                                  type="checkbox"
-                                  :checked="(publicAbsForm.customFields[field.id] || []).includes(opt)"
-                                  @change="togglePublicCheckbox(field.id, opt)"
-                                  class="accent-black"
-                                />
+                                <input type="checkbox" :checked="(publicAbsForm.customFields[field.id] || []).includes(opt)" @change="togglePublicCheckbox(field.id, opt)" class="accent-black" />
                                 <span x-text="opt"></span>
                               </label>
                             </template>
@@ -417,7 +396,6 @@
                     </div>
                   </template>
 
-                  <!-- Mandatory 1-Line Privacy Notice -->
                   <div class="border-t border-black pt-4">
                     <label class="flex items-start gap-2.5 text-xs cursor-pointer">
                       <input type="checkbox" required x-model="publicAbsForm.privacyAccepted" class="mt-0.5 w-4 h-4 accent-black shrink-0" />
@@ -426,9 +404,7 @@
                   </div>
 
                   <div class="pt-2">
-                    <button type="submit" :disabled="loading" class="btn-primary">
-                      SUBMIT CHAPTER ABSTRACT
-                    </button>
+                    <button type="submit" :disabled="loading" class="btn-primary">SUBMIT CHAPTER ABSTRACT</button>
                   </div>
                 </form>
               </template>
@@ -479,8 +455,9 @@
           <button @click="openEditorSubTab('REV_BUILDER')" :class="editorSubTab === 'REV_BUILDER' ? 'btn-primary' : 'btn-secondary'">4. REVIEW FORM</button>
           <button @click="openEditorSubTab('TEMPLATES')" :class="editorSubTab === 'TEMPLATES' ? 'btn-primary' : 'btn-secondary'">5. EMAIL TEMPLATES</button>
           <button @click="openEditorSubTab('WORKFLOW')" :class="editorSubTab === 'WORKFLOW' ? 'btn-primary' : 'btn-secondary'">
-            6. ABSTRACTS (<span x-text="currentEditorBook.stats.abstracts"></span>) &amp; CHAPTERS (<span x-text="currentEditorBook.stats.manuscripts"></span>)
+            6. SUBMISSIONS &amp; REVIEWS (<span x-text="currentEditorBook.stats.manuscripts"></span>)
           </button>
+          <button @click="openEditorSubTab('AUDIT')" :class="editorSubTab === 'AUDIT' ? 'btn-primary' : 'btn-secondary'">7. AUDIT LOG</button>
         </div>
       </template>
 
@@ -544,7 +521,6 @@
         <template x-if="!isCreatingBook && currentEditorBook">
           <div class="border border-black p-6 bg-white space-y-4">
             <h3 class="text-base font-bold uppercase border-b border-black pb-2">Public Downloadable Templates &amp; Guidelines</h3>
-
             <template x-if="currentEditorBook.publicFiles.length === 0">
               <p class="text-xs text-[#525252]">No template or guideline files uploaded yet.</p>
             </template>
@@ -665,9 +641,7 @@
                     <span class="badge badge-inverted" x-text="'#' + (idx + 1)"></span>
                     <span class="badge font-mono-code" x-text="'ID: ' + field.id"></span>
                     <span class="badge badge-subtle" x-text="field.type"></span>
-                    <template x-if="field.archived">
-                      <span class="badge badge-inverted">ARCHIVED</span>
-                    </template>
+                    <template x-if="field.archived"><span class="badge badge-inverted">ARCHIVED</span></template>
                   </div>
                   <div class="flex items-center gap-1">
                     <button @click="moveBuilderField(idx, -1)" :disabled="idx === 0" class="btn-secondary py-1 px-2 text-xs">&uarr;</button>
@@ -760,9 +734,7 @@
                     <div class="font-mono-code text-xs font-bold" x-text="tpl.triggerKey"></div>
                     <div class="text-[11px] opacity-75" x-text="tpl.deliveryMode === 'AUTO' ? 'Auto Receipt' : 'Preview Modal'"></div>
                   </div>
-                  <template x-if="tpl.isBookOverride">
-                    <span class="badge">CUSTOM</span>
-                  </template>
+                  <template x-if="tpl.isBookOverride"><span class="badge">CUSTOM</span></template>
                 </button>
               </template>
             </div>
@@ -803,11 +775,11 @@
         </div>
       </template>
 
-      <!-- SUB-TAB 6 (PHASE 3): ABSTRACT TRIAGE, EXCEL IMPORTER & CHAPTERS OVERVIEW -->
+      <!-- SUB-TAB 6: COMPLETE SUBMISSIONS, PEER REVIEWS & DECISION ENGINE -->
       <template x-if="!isCreatingBook && currentEditorBook && editorSubTab === 'WORKFLOW'">
         <div class="space-y-5">
 
-          <!-- Toggle Bar: Abstracts vs. Invited Chapters -->
+          <!-- Toggle Bar: Abstracts vs. Chapters & Reviews -->
           <div class="flex flex-wrap items-center justify-between gap-3 border border-black p-3 bg-[#F5F5F5]">
             <div class="flex gap-2">
               <button
@@ -820,7 +792,7 @@
                 @click="workflowPane = 'MANUSCRIPTS'"
                 :class="workflowPane === 'MANUSCRIPTS' ? 'btn-primary' : 'btn-secondary'"
               >
-                INVITED CHAPTERS (<span x-text="bookManuscripts.length"></span>)
+                CHAPTERS &amp; PEER REVIEWS (<span x-text="bookManuscripts.length"></span>)
               </button>
             </div>
 
@@ -899,12 +871,11 @@
                     </div>
                   </div>
 
-                  <!-- Expanded Custom `f_xxxx` Responses -->
                   <template x-if="expandedAbstractId === abs.abstractId">
                     <div class="border border-black bg-[#F5F5F5] p-4 space-y-2 text-xs">
                       <template x-for="(val, fid) in abs.customFields" :key="fid">
                         <div>
-                          <span class="font-mono-code uppercase font-bold" x-text="resolveFieldLabel(currentEditorBook, fid) + ':'"></span>
+                          <span class="font-mono-code uppercase font-bold" x-text="resolveFieldLabel(currentEditorBook, fid, 'abstractSchema') + ':'"></span>
                           <p class="whitespace-pre-line mt-0.5 text-sm" x-text="val || '—'"></p>
                         </div>
                       </template>
@@ -915,11 +886,11 @@
             </div>
           </div>
 
-          <!-- PANE B: INVITED CHAPTERS / MANUSCRIPTS OVERVIEW (COI-PROTECTED) -->
+          <!-- PANE B: CHAPTER MANUSCRIPTS, DOUBLE-BLIND REVIEWS & EDITORIAL DECISIONS -->
           <div x-show="workflowPane === 'MANUSCRIPTS'" class="border border-black bg-white">
-            <div class="p-3 border-b border-black bg-[#F5F5F5] flex items-center justify-between">
-              <span class="font-mono-code text-xs uppercase font-bold">Chapter Manuscripts (Global IDs &amp; COI Guard)</span>
-              <span class="badge">PHASE 4 ADDS REVIEWER ASSIGNMENT &amp; DECISIONS</span>
+            <div class="p-3 border-b border-black bg-[#F5F5F5] flex flex-wrap items-center justify-between gap-2">
+              <span class="font-mono-code text-xs uppercase font-bold">Chapter Pipeline, Side-by-Side Reviews &amp; Editorial Decisions</span>
+              <button @click="loadEditorWorkflowData()" class="btn-secondary py-1 px-2 text-[11px]">REFRESH</button>
             </div>
 
             <template x-if="bookManuscripts.length === 0">
@@ -928,7 +899,8 @@
 
             <div class="divide-y divide-black">
               <template x-for="ms in bookManuscripts" :key="ms.submissionId">
-                <div class="p-4 space-y-2">
+                <div class="p-4 space-y-3">
+                  <!-- Top Summary Row -->
                   <div class="flex flex-wrap items-start justify-between gap-3">
                     <div>
                       <div class="flex flex-wrap items-center gap-2 mb-1">
@@ -941,13 +913,17 @@
                         <template x-if="ms.reviewOverdue">
                           <span class="badge badge-inverted">REVIEW OVERDUE</span>
                         </template>
+                        <template x-if="ms.needsReviewer">
+                          <span class="badge">NEEDS REVIEWER</span>
+                        </template>
                         <template x-if="ms.coiLocked">
                           <span class="badge badge-inverted">COI LOCKED - AUTHOR</span>
                         </template>
                       </div>
                       <h3 class="font-bold text-base" x-text="ms.chapterTitle"></h3>
-                      <p class="text-xs text-[#525252]">
-                        Corresponding Author: <span class="font-mono-code text-black" x-text="ms.corrAuthorEmail"></span>
+                      <p class="text-xs text-[#525252] mt-0.5">
+                        Author: <strong class="text-black" x-text="ms.corrAuthorName"></strong>
+                        &lt;<span class="font-mono-code" x-text="ms.corrAuthorEmail"></span>&gt;
                         | Due: <span class="font-mono-code text-black" x-text="ms.manuscriptDueDate || '—'"></span>
                         <template x-if="ms.handlingEditorEmail">
                           <span>| Handling Editor: <strong class="font-mono-code text-black" x-text="ms.handlingEditorEmail"></strong></span>
@@ -955,35 +931,181 @@
                       </p>
                     </div>
 
-                    <!-- COI-Guarded Controls -->
+                    <!-- COI-Guarded Action Buttons -->
                     <template x-if="!ms.coiLocked">
                       <div class="flex flex-wrap gap-1.5">
-                        <template x-if="ms.filesHistory && ms.filesHistory['v' + ms.currentVersion]?.blindId">
-                          <button
-                            @click="downloadProtectedDocx(ms.submissionId, 'v' + ms.currentVersion, 'blind')"
-                            class="btn-secondary py-1 px-2 text-xs"
-                          >&darr; BLIND .DOCX</button>
+                        <button
+                          @click="expandedMsId = (expandedMsId === ms.submissionId ? '' : ms.submissionId)"
+                          class="btn-secondary py-1 px-2.5 text-xs"
+                          x-text="expandedMsId === ms.submissionId ? 'CLOSE PANEL' : ('MANAGE & REVIEWS (' + (ms.reviews ? ms.reviews.length : 0) + ')')"
+                        ></button>
+
+                        <template x-if="['SUBMITTED', 'UNDER_REVIEW'].includes(ms.status)">
+                          <button @click="openInviteReviewerModal(ms)" class="btn-primary py-1 px-2.5 text-xs">
+                            + INVITE REVIEWER
+                          </button>
                         </template>
-                        <template x-if="ms.filesHistory && ms.filesHistory['v' + ms.currentVersion]?.titlePageId">
-                          <button
-                            @click="downloadProtectedDocx(ms.submissionId, 'v' + ms.currentVersion, 'titlePage')"
-                            class="btn-secondary py-1 px-2 text-xs"
-                          >&darr; TITLE PAGE</button>
-                        </template>
-                        <button @click="openExtendOrResendModal(ms)" class="btn-secondary py-1 px-2 text-xs">
-                          RESEND LINK / EXTEND DUE
-                        </button>
-                        <button @click="openCoiAssignModal(ms)" class="btn-secondary py-1 px-2 text-xs">
-                          HANDLING EDITOR
-                        </button>
-                        <template x-if="ms.status !== 'WITHDRAWN'">
-                          <button @click="editorWithdrawManuscript(ms)" class="btn-secondary py-1 px-2 text-xs">
-                            WITHDRAW
+
+                        <template x-if="['SUBMITTED', 'UNDER_REVIEW'].includes(ms.status)">
+                          <button @click="openEditorialDecisionModal(ms)" class="btn-primary py-1 px-2.5 text-xs">
+                            RECORD DECISION
                           </button>
                         </template>
                       </div>
                     </template>
                   </div>
+
+                  <!-- Expanded Chapter Management, Files, Declarations & Side-by-Side Reviews -->
+                  <template x-if="!ms.coiLocked && expandedMsId === ms.submissionId">
+                    <div class="border border-black bg-[#F5F5F5] p-4 space-y-4">
+
+                      <!-- 1. Private Files & Administrative Actions -->
+                      <div class="flex flex-wrap items-center justify-between gap-2 border-b border-black pb-3">
+                        <div class="flex flex-wrap items-center gap-1.5">
+                          <span class="font-mono-code text-xs uppercase font-bold mr-1">Files (v<span x-text="ms.currentVersion"></span>):</span>
+                          <template x-if="ms.filesHistory && ms.filesHistory['v' + ms.currentVersion]?.blindId">
+                            <button @click="downloadProtectedDocx(ms.submissionId, 'v' + ms.currentVersion, 'blind')" class="btn-secondary py-1 px-2 text-xs">&darr; BLIND .DOCX</button>
+                          </template>
+                          <template x-if="ms.filesHistory && ms.filesHistory['v' + ms.currentVersion]?.titlePageId">
+                            <button @click="downloadProtectedDocx(ms.submissionId, 'v' + ms.currentVersion, 'titlePage')" class="btn-secondary py-1 px-2 text-xs">&darr; TITLE PAGE</button>
+                          </template>
+                          <template x-if="ms.filesHistory && ms.filesHistory['v' + ms.currentVersion]?.responseId">
+                            <button @click="downloadProtectedDocx(ms.submissionId, 'v' + ms.currentVersion, 'response')" class="btn-secondary py-1 px-2 text-xs">&darr; R&amp;R RESPONSE</button>
+                          </template>
+                          <template x-if="ms.filesHistory && ms.filesHistory['v' + ms.currentVersion]?.checklistId">
+                            <button @click="downloadProtectedDocx(ms.submissionId, 'v' + ms.currentVersion, 'checklist')" class="btn-secondary py-1 px-2 text-xs">&darr; CHECKLIST</button>
+                          </template>
+                        </div>
+
+                        <div class="flex flex-wrap gap-1.5">
+                          <button @click="openExtendOrResendModal(ms)" class="btn-secondary py-1 px-2 text-xs">AUTHOR LINK / DUE DATE</button>
+                          <button @click="openCoiAssignModal(ms)" class="btn-secondary py-1 px-2 text-xs">HANDLING EDITOR</button>
+                          <template x-if="ms.status !== 'WITHDRAWN'">
+                            <button @click="editorWithdrawManuscript(ms)" class="btn-secondary py-1 px-2 text-xs">WITHDRAW</button>
+                          </template>
+                        </div>
+                      </div>
+
+                      <!-- 2. Metadata & 5 Declarations Summary -->
+                      <div class="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs bg-white border border-black p-3">
+                        <div class="space-y-1.5">
+                          <div class="font-mono-code uppercase font-bold">Abstract &amp; Keywords</div>
+                          <p class="whitespace-pre-line leading-relaxed" x-text="ms.abstractText || 'Not yet uploaded.'"></p>
+                          <p x-show="ms.keywords"><strong class="font-mono-code">KEYWORDS:</strong> <span x-text="ms.keywords"></span></p>
+                          <template x-if="ms.coAuthors && ms.coAuthors.length > 0">
+                            <div>
+                              <strong class="font-mono-code">CO-AUTHORS:</strong>
+                              <span x-text="ms.coAuthors.map(c => c.name + ' (' + c.email + ')').join('; ')"></span>
+                            </div>
+                          </template>
+                        </div>
+
+                        <div class="space-y-1">
+                          <div class="font-mono-code uppercase font-bold">Author Declarations</div>
+                          <template x-if="!ms.declarations || !ms.declarations.coi">
+                            <p class="text-[#525252]">Pending full manuscript upload.</p>
+                          </template>
+                          <template x-if="ms.declarations && ms.declarations.coi">
+                            <div class="space-y-1">
+                              <div><strong>COI:</strong> <span x-text="ms.declarations.coi.choice + (ms.declarations.coi.details ? ' — ' + ms.declarations.coi.details : '')"></span></div>
+                              <div><strong>Funding:</strong> <span x-text="ms.declarations.funding?.choice + (ms.declarations.funding?.details ? ' — ' + ms.declarations.funding.details : '')"></span></div>
+                              <div><strong>GenAI:</strong> <span x-text="ms.declarations.aiUse?.choice + (ms.declarations.aiUse?.details ? ' — ' + ms.declarations.aiUse.details : '')"></span></div>
+                              <div><strong>Ethics/IRB:</strong> <span x-text="(ms.declarations.ethics?.choice === 'YES' ? 'APPROVED' : 'EXEMPT/NA') + ' — ' + (ms.declarations.ethics?.details || '')"></span></div>
+                              <div><strong>Copyright:</strong> <span x-text="ms.declarations.copyright?.choice + (ms.declarations.copyright?.details ? ' — ' + ms.declarations.copyright.details : '')"></span></div>
+                            </div>
+                          </template>
+                        </div>
+                      </div>
+
+                      <!-- 3. Reviewer Log & Side-by-Side Evaluations -->
+                      <div class="space-y-3">
+                        <div class="flex items-center justify-between">
+                          <h4 class="font-mono-code text-xs uppercase font-bold">Peer-Review Log &amp; Side-by-Side Evaluations (All Rounds)</h4>
+                        </div>
+
+                        <template x-if="!ms.reviews || ms.reviews.length === 0">
+                          <div class="bg-white border border-black p-3 text-xs font-mono-code text-[#525252]">
+                            No reviewers invited yet for this manuscript.
+                          </div>
+                        </template>
+
+                        <div class="grid grid-cols-1 md:grid-cols-2 gap-3" x-show="ms.reviews && ms.reviews.length > 0">
+                          <template x-for="rev in ms.reviews" :key="rev.reviewId">
+                            <div class="bg-white border border-black p-3 space-y-2 text-xs">
+                              <div class="flex flex-wrap items-center justify-between gap-1 border-b border-black pb-2">
+                                <div class="flex flex-wrap items-center gap-1.5">
+                                  <span class="badge badge-inverted" x-text="'v' + rev.version + ' • ' + rev.reviewerSlot"></span>
+                                  <span class="badge" x-text="rev.status"></span>
+                                  <template x-if="rev.isOverdue">
+                                    <span class="badge badge-inverted">REVIEW OVERDUE</span>
+                                  </template>
+                                </div>
+                                <template x-if="['INVITED', 'ACCEPTED', 'EXPIRED'].includes(rev.status)">
+                                  <button @click="openReviewerExtendOrRemindModal(rev)" class="btn-secondary py-0.5 px-2 text-[11px]">
+                                    REMIND / EXTEND
+                                  </button>
+                                </template>
+                              </div>
+
+                              <div>
+                                <strong x-text="rev.reviewerName || 'Reviewer'"></strong>
+                                &lt;<span class="font-mono-code" x-text="rev.reviewerEmail"></span>&gt;
+                                <div class="font-mono-code text-[11px] text-[#525252] mt-0.5">
+                                  Accept Due: <span x-text="rev.acceptDueDate || '—'"></span> | Review Due: <span x-text="rev.reviewDueDate || '—'"></span>
+                                </div>
+                              </div>
+
+                              <template x-if="rev.status === 'DECLINED' && rev.altSuggestions">
+                                <div class="bg-[#F5F5F5] border border-black p-2">
+                                  <span class="font-mono-code uppercase font-bold">Suggested Alternatives:</span>
+                                  <p class="whitespace-pre-line mt-0.5" x-text="rev.altSuggestions"></p>
+                                </div>
+                              </template>
+
+                              <template x-if="rev.status === 'SUBMITTED'">
+                                <div class="space-y-2 border-t border-black pt-2">
+                                  <div class="flex items-center justify-between">
+                                    <span class="font-mono-code uppercase font-bold">Recommendation:</span>
+                                    <span class="badge badge-inverted" x-text="rev.recommendation"></span>
+                                  </div>
+
+                                  <!-- Custom Criteria Responses -->
+                                  <template x-for="(cVal, cId) in rev.customCriteria" :key="cId">
+                                    <div>
+                                      <div class="font-mono-code uppercase font-semibold text-[11px]" x-text="resolveFieldLabel(currentEditorBook, cId, 'reviewSchema')"></div>
+                                      <p class="whitespace-pre-line bg-[#F5F5F5] p-2 border border-black/30 mt-0.5" x-text="cVal || '—'"></p>
+                                    </div>
+                                  </template>
+
+                                  <div>
+                                    <div class="font-mono-code uppercase font-bold text-[11px]">Comments to Author(s):</div>
+                                    <p class="whitespace-pre-line bg-[#F5F5F5] p-2 border border-black mt-0.5" x-text="rev.commentsToAuthor"></p>
+                                  </div>
+
+                                  <template x-if="rev.commentsToEditor">
+                                    <div>
+                                      <div class="font-mono-code uppercase font-bold text-[11px]">Confidential Comments to Editor(s):</div>
+                                      <p class="whitespace-pre-line bg-black text-white p-2 mt-0.5" x-text="rev.commentsToEditor"></p>
+                                    </div>
+                                  </template>
+
+                                  <template x-if="rev.hasTrackedFile">
+                                    <button
+                                      @click="downloadProtectedDocx(ms.submissionId, 'v' + rev.version, 'trackedReview', rev.reviewId)"
+                                      class="btn-secondary py-1 px-2 text-[11px] w-full"
+                                    >
+                                      &darr; DOWNLOAD SCRUBBED TRACKED .DOCX (<span x-text="ms.submissionId + '_v' + rev.version + '_' + rev.reviewerSlot + '.docx'"></span>)
+                                    </button>
+                                  </template>
+                                </div>
+                              </template>
+                            </div>
+                          </template>
+                        </div>
+                      </div>
+
+                    </div>
+                  </template>
                 </div>
               </template>
             </div>
@@ -991,9 +1113,51 @@
 
         </div>
       </template>
+
+      <!-- SUB-TAB 7: COI-SAFE VOLUME AUDIT LOG -->
+      <template x-if="!isCreatingBook && currentEditorBook && editorSubTab === 'AUDIT'">
+        <div class="border border-black bg-white">
+          <div class="p-4 bg-[#F5F5F5] border-b border-black flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 class="text-sm font-bold uppercase font-mono-code">Volume Audit Log (Latest 200 Events)</h2>
+              <p class="text-xs text-[#525252]">Reviewer-identifying traces on chapters you authored are automatically redacted.</p>
+            </div>
+            <div class="flex gap-2">
+              <input type="text" x-model="auditSearch" placeholder="Filter event, ID, or actor..." class="input-mono text-xs w-56" />
+              <button @click="loadBookAuditLog()" class="btn-secondary py-1 px-3 text-xs">REFRESH</button>
+            </div>
+          </div>
+
+          <div class="overflow-x-auto">
+            <table class="w-full border-collapse text-xs">
+              <thead>
+                <tr class="bg-[#F5F5F5] border-b border-black font-mono-code uppercase text-left">
+                  <th class="p-2.5 border-r border-black">Timestamp</th>
+                  <th class="p-2.5 border-r border-black">Event</th>
+                  <th class="p-2.5 border-r border-black">Target</th>
+                  <th class="p-2.5 border-r border-black">Actor</th>
+                  <th class="p-2.5">Summary</th>
+                </tr>
+              </thead>
+              <tbody>
+                <template x-for="(log, idx) in filteredAuditLogs" :key="idx">
+                  <tr class="border-b border-black">
+                    <td class="p-2 border-r border-black font-mono-code whitespace-nowrap" x-text="log.timestamp.slice(0, 19).replace('T', ' ')"></td>
+                    <td class="p-2 border-r border-black"><span class="badge" x-text="log.eventType"></span></td>
+                    <td class="p-2 border-r border-black font-mono-code" x-text="log.targetId"></td>
+                    <td class="p-2 border-r border-black font-mono-code" x-text="log.actorEmail"></td>
+                    <td class="p-2" x-text="log.summary"></td>
+                  </tr>
+                </template>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </template>
+
     </section>
 
-    <!-- 4. PHASE 3: INVITED CORRESPONDING AUTHOR PORTAL (`v1` & `v2+` R&R) -->
+    <!-- 4. INVITED CORRESPONDING AUTHOR PORTAL (`v1` & `v2+` R&R) -->
     <section x-show="activeTopView === 'AUTHOR'" class="space-y-6">
       <template x-if="mySubmissions.length === 0 && !loading">
         <div class="border border-black p-6 bg-[#F5F5F5]">
@@ -1003,7 +1167,6 @@
 
       <template x-if="mySubmissions.length > 0 && currentAuthorSubmission">
         <div class="space-y-6">
-          <!-- Chapter Selector (if author has >1 chapter) -->
           <div class="border border-black p-4 bg-[#F5F5F5] flex flex-wrap items-center justify-between gap-3">
             <div class="flex items-center gap-3">
               <span class="font-mono-code text-xs uppercase font-bold">My Chapter:</span>
@@ -1028,7 +1191,6 @@
             </div>
           </div>
 
-          <!-- Chapter Status & Prior Uploaded Files Card -->
           <div class="border border-black p-6 bg-white space-y-4">
             <div class="flex flex-wrap items-start justify-between gap-3 border-b border-black pb-3">
               <div>
@@ -1043,7 +1205,6 @@
               </template>
             </div>
 
-            <!-- Prior Uploaded Versions Download -->
             <template x-if="currentAuthorSubmission.uploadedVersions.length > 0">
               <div class="flex flex-wrap items-center gap-2 pt-1">
                 <span class="font-mono-code text-xs uppercase font-bold">Your Uploaded Versions:</span>
@@ -1056,7 +1217,6 @@
               </div>
             </template>
 
-            <!-- Scrubbed Reviewer Annotated .docx Downloads (after Editor Decision) -->
             <template x-if="currentAuthorSubmission.releasedTrackedReviews.length > 0">
               <div class="border-t border-black pt-3 flex flex-wrap items-center gap-2">
                 <span class="font-mono-code text-xs uppercase font-bold">Reviewer Annotated Files:</span>
@@ -1070,7 +1230,6 @@
             </template>
           </div>
 
-          <!-- UPLOAD WORKSPACE (OPEN ONLY WHEN `INVITED` OR `R&R_INVITED`) -->
           <template x-if="['INVITED', 'R&R_INVITED'].includes(currentAuthorSubmission.status)">
             <form @submit.prevent="submitAuthorChapterUpload()" class="border border-black p-6 bg-white space-y-6">
               <div class="border-b border-black pb-3 flex flex-wrap items-center justify-between gap-2">
@@ -1078,7 +1237,6 @@
                 <span class="badge">.DOCX ONLY • AUTO-RENAMED &amp; SCRUBBED</span>
               </div>
 
-              <!-- 1. Metadata & Co-Authors -->
               <div class="space-y-4">
                 <div>
                   <label class="block font-mono-code text-xs uppercase font-semibold mb-1">Chapter Title *</label>
@@ -1098,7 +1256,6 @@
                   <input type="text" required maxlength="1000" x-model="authorUploadForm.keywords" class="input-mono" />
                 </div>
 
-                <!-- Co-Authors List -->
                 <div class="border border-black p-4 bg-[#F5F5F5] space-y-3">
                   <div class="flex items-center justify-between">
                     <span class="font-mono-code text-xs uppercase font-bold">Co-Authors (Metadata &amp; COI Check Only)</span>
@@ -1118,11 +1275,10 @@
                 </div>
               </div>
 
-              <!-- 2. Five Mandatory Structured Declarations (Section 6.3) -->
+              <!-- 5 Mandatory Structured Declarations -->
               <div class="border-t border-black pt-5 space-y-4">
                 <h4 class="font-mono-code text-xs uppercase font-bold">Five Mandatory Editorial Declarations</h4>
 
-                <!-- (1) Conflict of Interest -->
                 <div class="border border-black p-3 space-y-2">
                   <div class="flex flex-wrap items-center justify-between gap-2">
                     <span class="text-sm font-semibold">1. Conflict of Interest: Do any authors have a conflict of interest to declare?</span>
@@ -1134,7 +1290,6 @@
                   <input x-show="authorUploadForm.declarations.coi.choice === 'YES'" type="text" maxlength="5000" placeholder="Specify conflict of interest details *" x-model="authorUploadForm.declarations.coi.details" class="input-mono text-xs" />
                 </div>
 
-                <!-- (2) Funding -->
                 <div class="border border-black p-3 space-y-2">
                   <div class="flex flex-wrap items-center justify-between gap-2">
                     <span class="text-sm font-semibold">2. Funding / Grant Support: Was this research supported by external funding?</span>
@@ -1146,7 +1301,6 @@
                   <input x-show="authorUploadForm.declarations.funding.choice === 'YES'" type="text" maxlength="5000" placeholder="Specify funding agency and grant number *" x-model="authorUploadForm.declarations.funding.details" class="input-mono text-xs" />
                 </div>
 
-                <!-- (3) Generative AI -->
                 <div class="border border-black p-3 space-y-2">
                   <div class="flex flex-wrap items-center justify-between gap-2">
                     <span class="text-sm font-semibold">3. Generative AI Use: Were generative AI tools used in preparing this manuscript?</span>
@@ -1158,7 +1312,6 @@
                   <input x-show="authorUploadForm.declarations.aiUse.choice === 'YES'" type="text" maxlength="5000" placeholder="Specify AI tool, version, and exact scope of use *" x-model="authorUploadForm.declarations.aiUse.details" class="input-mono text-xs" />
                 </div>
 
-                <!-- (4) Ethics / IRB -->
                 <div class="border border-black p-3 space-y-2">
                   <div class="flex flex-wrap items-center justify-between gap-2">
                     <span class="text-sm font-semibold">4. Ethics / IRB Approval: Did this study require human-subjects ethics approval?</span>
@@ -1170,7 +1323,6 @@
                   <input type="text" required maxlength="5000" :placeholder="authorUploadForm.declarations.ethics.choice === 'YES' ? 'Enter institution &amp; IRB protocol reference *' : 'Briefly state reason for exemption / N/A (e.g., conceptual essay) *'" x-model="authorUploadForm.declarations.ethics.details" class="input-mono text-xs" />
                 </div>
 
-                <!-- (5) Third-Party Copyright -->
                 <div class="border border-black p-3 space-y-2">
                   <div class="flex flex-wrap items-center justify-between gap-2">
                     <span class="text-sm font-semibold">5. Third-Party Copyright / Figures: Does the chapter reproduce copyrighted tables/figures?</span>
@@ -1183,20 +1335,16 @@
                 </div>
               </div>
 
-              <!-- 3. .DOCX Uploads & Automatic OOXML Scrubber -->
+              <!-- .DOCX Uploads -->
               <div class="border-t border-black pt-5 space-y-4">
                 <h4 class="font-mono-code text-xs uppercase font-bold">Manuscript Files (.docx Only — Max 15 MB Each)</h4>
 
                 <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
                   <div class="border border-black p-4 bg-[#F5F5F5]">
-                    <label class="block font-mono-code text-xs uppercase font-bold mb-1">
-                      1. Anonymized Blind Manuscript (.docx) *
-                    </label>
+                    <label class="block font-mono-code text-xs uppercase font-bold mb-1">1. Anonymized Blind Manuscript (.docx) *</label>
                     <p class="text-[11px] text-[#525252] mb-2">Hidden Word properties &amp; author tags are scrubbed automatically before upload.</p>
                     <input type="file" accept=".docx" required @change="handleAuthorDocxSelected('blind', $event)" class="input-mono text-xs" />
-                    <template x-if="authorUploadForm.scrubbedFiles.blind">
-                      <span class="badge mt-2">SCRUBBED &amp; READY</span>
-                    </template>
+                    <template x-if="authorUploadForm.scrubbedFiles.blind"><span class="badge mt-2">SCRUBBED &amp; READY</span></template>
                   </div>
 
                   <div class="border border-black p-4 bg-[#F5F5F5]">
@@ -1208,7 +1356,6 @@
                   </div>
                 </div>
 
-                <!-- R&R Extra Required Files (`Response` + `Checklist`) -->
                 <template x-if="currentAuthorSubmission.status === 'R&R_INVITED'">
                   <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
                     <div class="border border-black p-4 bg-[#F5F5F5]">
@@ -1225,7 +1372,6 @@
                   </div>
                 </template>
 
-                <!-- Unaccepted Tracked-Changes Warning Box (Section 6.2 Step 2) -->
                 <template x-if="authorUploadForm.trackedChangesWarning">
                   <div class="border-2 border-black p-4 bg-[#F5F5F5] space-y-2">
                     <span class="badge badge-inverted">WARNING: TRACKED CHANGES OR COMMENTS DETECTED</span>
@@ -1239,29 +1385,264 @@
                   </div>
                 </template>
 
-                <!-- Mandatory Blind Body Confirmation -->
                 <label class="flex items-start gap-2.5 text-xs font-semibold cursor-pointer pt-2">
                   <input type="checkbox" required x-model="authorUploadForm.anonymityConfirmed" class="mt-0.5 w-4 h-4 accent-black shrink-0" />
                   <span>I confirm all author names, institutional affiliations, and identifying acknowledgments have been removed from the body text of the Blind Manuscript.</span>
                 </label>
               </div>
 
-              <button type="submit" :disabled="loading" class="btn-primary">
-                UPLOAD &amp; SUBMIT MANUSCRIPT
-              </button>
+              <button type="submit" :disabled="loading" class="btn-primary">UPLOAD &amp; SUBMIT MANUSCRIPT</button>
             </form>
           </template>
         </div>
       </template>
     </section>
 
-    <!-- 5. REVIEWER PORTAL SHELL (PHASE 4) -->
-    <section x-show="activeTopView === 'REVIEWER'" class="border border-black p-6 bg-white">
-      <span class="badge badge-inverted mb-2">PHASE 4 MODULE</span>
-      <h2 class="text-lg font-bold uppercase">My Double-Blind Peer Reviews</h2>
-      <p class="text-sm text-[#525252] mt-1">
-        One-click Accept/Decline handler, private API blind manuscript downloads, qualitative review form, and scrubbed tracked-changes upload connect in Phase 4.
-      </p>
+    <!-- 5. PHASE 4 COMPLETE: DOUBLE-BLIND PEER REVIEWER PORTAL -->
+    <section x-show="activeTopView === 'REVIEWER'" class="space-y-6">
+      <template x-if="myReviews.length === 0 && !loading">
+        <div class="border border-black p-6 bg-[#F5F5F5]">
+          <p class="font-mono-code text-xs uppercase">No active peer-review assignments are currently linked to your email.</p>
+        </div>
+      </template>
+
+      <template x-if="myReviews.length > 0 && currentReviewAssignment">
+        <div class="space-y-6">
+          <!-- Assignment Switcher Bar -->
+          <div class="border border-black p-4 bg-[#F5F5F5] flex flex-wrap items-center justify-between gap-3">
+            <div class="flex items-center gap-3">
+              <span class="font-mono-code text-xs uppercase font-bold">Review Assignment:</span>
+              <select
+                :value="activeReviewId"
+                @change="selectReviewAssignment($event.target.value)"
+                class="input-mono w-auto min-w-[260px] font-semibold"
+              >
+                <template x-for="r in myReviews" :key="r.reviewId">
+                  <option :value="r.reviewId" x-text="r.submissionId + ' (v' + r.version + ') — ' + r.chapterTitle + ' [' + r.status + ']'"></option>
+                </template>
+              </select>
+            </div>
+
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="badge badge-inverted" x-text="currentReviewAssignment.submissionId + ' • v' + currentReviewAssignment.version"></span>
+              <span class="badge" x-text="currentReviewAssignment.status"></span>
+              <template x-if="currentReviewAssignment.reviewOverdue">
+                <span class="badge badge-inverted">REVIEW OVERDUE</span>
+              </template>
+            </div>
+          </div>
+
+          <!-- Chapter Brief & Private API Blind Download Card -->
+          <div class="border border-black p-6 bg-white space-y-4">
+            <div>
+              <div class="text-xs font-mono-code text-[#525252]" x-text="currentReviewAssignment.bookCode + ' — ' + currentReviewAssignment.bookTitle"></div>
+              <h2 class="text-xl font-bold mt-1" x-text="currentReviewAssignment.chapterTitle"></h2>
+              <p class="text-xs font-mono-code mt-1">
+                Accept-By Deadline: <strong x-text="currentReviewAssignment.acceptDueDate || '—'"></strong>
+                | Review Due Date: <strong x-text="currentReviewAssignment.reviewDueDate || '—'"></strong>
+              </p>
+            </div>
+
+            <div class="border-t border-black pt-3">
+              <div class="font-mono-code text-xs uppercase font-bold mb-1">Chapter Abstract</div>
+              <p class="text-sm whitespace-pre-line leading-relaxed" x-text="currentReviewAssignment.abstractText || '—'"></p>
+              <p x-show="currentReviewAssignment.keywords" class="text-xs mt-2">
+                <strong class="font-mono-code">KEYWORDS:</strong> <span x-text="currentReviewAssignment.keywords"></span>
+              </p>
+            </div>
+
+            <!-- Case 1: Still `INVITED` — Prompt Accept / Decline -->
+            <template x-if="currentReviewAssignment.status === 'INVITED'">
+              <div class="border-t border-black pt-4 space-y-3 bg-[#F5F5F5] p-4">
+                <div class="font-mono-code text-xs uppercase font-bold">Respond to Invitation</div>
+                <div class="flex flex-wrap gap-2">
+                  <button @click="respondFromReviewerPortal('ACCEPT')" :disabled="loading" class="btn-primary">
+                    ACCEPT PEER REVIEW &amp; UNLOCK MANUSCRIPT
+                  </button>
+                </div>
+                <div class="border-t border-black/20 pt-3 space-y-2">
+                  <input type="text" x-model="portalDeclineNotes" placeholder="Optional: suggest alternative reviewer(s) if declining..." class="input-mono text-xs" />
+                  <button @click="respondFromReviewerPortal('DECLINE')" :disabled="loading" class="btn-secondary text-xs">
+                    DECLINE INVITATION
+                  </button>
+                </div>
+              </div>
+            </template>
+
+            <!-- Case 2: `ACCEPTED` or `SUBMITTED` — Private Blind File Download Buttons -->
+            <template x-if="['ACCEPTED', 'SUBMITTED'].includes(currentReviewAssignment.status)">
+              <div class="border-t border-black pt-4 flex flex-wrap items-center gap-2">
+                <span class="font-mono-code text-xs uppercase font-bold mr-1">Anonymized Review Files:</span>
+                <template x-if="currentReviewAssignment.hasBlindFile">
+                  <button
+                    @click="downloadProtectedDocx(currentReviewAssignment.submissionId, 'v' + currentReviewAssignment.version, 'blind')"
+                    class="btn-primary py-1.5 px-3 text-xs"
+                  >
+                    &darr; DOWNLOAD BLIND MANUSCRIPT (.DOCX)
+                  </button>
+                </template>
+                <template x-if="currentReviewAssignment.hasResponseFile">
+                  <button
+                    @click="downloadProtectedDocx(currentReviewAssignment.submissionId, 'v' + currentReviewAssignment.version, 'response')"
+                    class="btn-secondary py-1.5 px-3 text-xs"
+                  >
+                    &darr; DOWNLOAD AUTHOR R&amp;R RESPONSE (.DOCX)
+                  </button>
+                </template>
+              </div>
+            </template>
+          </div>
+
+          <!-- Qualitative Evaluation Form (`ACCEPTED` = Editable; `SUBMITTED` = Read-Only Receipt) -->
+          <template x-if="currentReviewAssignment.status === 'ACCEPTED'">
+            <form @submit.prevent="submitCompletedPeerReview()" class="border border-black p-6 bg-white space-y-5">
+              <div class="border-b border-black pb-3 flex flex-wrap items-center justify-between gap-2">
+                <h3 class="text-lg font-bold uppercase">Double-Blind Qualitative Evaluation Form</h3>
+                <span class="badge">AUTOMATIC IDENTITY SCRUBBING</span>
+              </div>
+
+              <!-- Dynamic Per-Book Qualitative `f_xxxx` Criteria -->
+              <template x-for="field in currentReviewAssignment.reviewSchema" :key="field.id">
+                <div>
+                  <template x-if="field.type === 'section_header'">
+                    <div class="border-t border-black pt-4 mt-2">
+                      <h4 class="font-bold uppercase text-sm" x-text="field.label"></h4>
+                      <p x-show="field.helper" class="text-xs text-[#525252]" x-text="field.helper"></p>
+                    </div>
+                  </template>
+
+                  <template x-if="field.type === 'short_text'">
+                    <div>
+                      <label class="block font-mono-code text-xs uppercase font-semibold mb-1">
+                        <span x-text="field.label"></span> <span x-show="field.required">*</span>
+                      </label>
+                      <p x-show="field.helper" class="text-xs text-[#525252] mb-1" x-text="field.helper"></p>
+                      <input type="text" :required="field.required" maxlength="5000" x-model="reviewForm.customCriteria[field.id]" class="input-mono" />
+                    </div>
+                  </template>
+
+                  <template x-if="field.type === 'long_text'">
+                    <div>
+                      <div class="flex justify-between items-baseline mb-1">
+                        <label class="font-mono-code text-xs uppercase font-semibold">
+                          <span x-text="field.label"></span> <span x-show="field.required">*</span>
+                        </label>
+                        <span class="font-mono-code text-[11px] text-[#525252]" x-text="(reviewForm.customCriteria[field.id] || '').length + ' / 5000'"></span>
+                      </div>
+                      <p x-show="field.helper" class="text-xs text-[#525252] mb-1" x-text="field.helper"></p>
+                      <textarea rows="4" :required="field.required" maxlength="5000" x-model="reviewForm.customCriteria[field.id]" class="input-mono"></textarea>
+                    </div>
+                  </template>
+
+                  <template x-if="field.type === 'dropdown'">
+                    <div>
+                      <label class="block font-mono-code text-xs uppercase font-semibold mb-1">
+                        <span x-text="field.label"></span> <span x-show="field.required">*</span>
+                      </label>
+                      <select :required="field.required" x-model="reviewForm.customCriteria[field.id]" class="input-mono">
+                        <option value="">-- Select --</option>
+                        <template x-for="opt in field.options" :key="opt"><option :value="opt" x-text="opt"></option></template>
+                      </select>
+                    </div>
+                  </template>
+
+                  <template x-if="field.type === 'radio'">
+                    <div>
+                      <label class="block font-mono-code text-xs uppercase font-semibold mb-1">
+                        <span x-text="field.label"></span> <span x-show="field.required">*</span>
+                      </label>
+                      <div class="space-y-1">
+                        <template x-for="opt in field.options" :key="opt">
+                          <label class="flex items-center gap-2 text-sm cursor-pointer">
+                            <input type="radio" :name="field.id" :value="opt" :required="field.required" x-model="reviewForm.customCriteria[field.id]" class="accent-black" />
+                            <span x-text="opt"></span>
+                          </label>
+                        </template>
+                      </div>
+                    </div>
+                  </template>
+
+                  <template x-if="field.type === 'checkboxes'">
+                    <div>
+                      <label class="block font-mono-code text-xs uppercase font-semibold mb-1">
+                        <span x-text="field.label"></span> <span x-show="field.required">*</span>
+                      </label>
+                      <div class="space-y-1">
+                        <template x-for="opt in field.options" :key="opt">
+                          <label class="flex items-center gap-2 text-sm cursor-pointer">
+                            <input type="checkbox" :checked="(reviewForm.customCriteria[field.id] || []).includes(opt)" @change="toggleReviewerCheckbox(field.id, opt)" class="accent-black" />
+                            <span x-text="opt"></span>
+                          </label>
+                        </template>
+                      </div>
+                    </div>
+                  </template>
+                </div>
+              </template>
+
+              <!-- 4 Locked Hard Evaluation Components (Section 5.2) -->
+              <div class="border-t-2 border-black pt-5 space-y-4">
+                <h4 class="font-mono-code text-xs uppercase font-bold">Core Evaluation &amp; Recommendation</h4>
+
+                <div>
+                  <label class="block font-mono-code text-xs uppercase font-semibold mb-1">1. Overall Recommendation *</label>
+                  <select required x-model="reviewForm.recommendation" class="input-mono font-mono-code">
+                    <option value="">-- Select Recommendation --</option>
+                    <option value="ACCEPT">ACCEPT AS IS</option>
+                    <option value="MINOR_REVISION">MINOR REVISION</option>
+                    <option value="MAJOR_REVISION">MAJOR REVISION</option>
+                    <option value="REJECT">REJECT</option>
+                  </select>
+                </div>
+
+                <div>
+                  <div class="flex justify-between items-baseline mb-1">
+                    <label class="font-mono-code text-xs uppercase font-semibold">2. Overall Comments to Author(s) * (Shared Anonymously)</label>
+                    <span class="font-mono-code text-[11px] text-[#525252]" x-text="reviewForm.commentsToAuthor.length + ' / 30000'"></span>
+                  </div>
+                  <textarea rows="7" required maxlength="30000" x-model="reviewForm.commentsToAuthor" placeholder="Constructive scholarly feedback for the author(s). Please do not sign your name." class="input-mono"></textarea>
+                </div>
+
+                <div>
+                  <div class="flex justify-between items-baseline mb-1">
+                    <label class="font-mono-code text-xs uppercase font-semibold">3. Confidential Comments to Volume Editor(s) (Optional — Never Shown to Authors)</label>
+                    <span class="font-mono-code text-[11px] text-[#525252]" x-text="reviewForm.commentsToEditor.length + ' / 30000'"></span>
+                  </div>
+                  <textarea rows="4" maxlength="30000" x-model="reviewForm.commentsToEditor" placeholder="Candid remarks strictly for the volume editors." class="input-mono"></textarea>
+                </div>
+
+                <div class="border border-black p-4 bg-[#F5F5F5]">
+                  <label class="block font-mono-code text-xs uppercase font-bold mb-1">4. Optional: Upload Annotated / Tracked-Changes Manuscript (.docx)</label>
+                  <p class="text-[11px] text-[#525252] mb-2">
+                    Your name, account ID (<code>people.xml</code>), and initials on all Word comments and tracked edits are scrubbed to <code>"Reviewer"</code> automatically in your browser before upload.
+                  </p>
+                  <input type="file" accept=".docx" @change="handleReviewerTrackedDocxSelected($event)" class="input-mono text-xs" />
+                  <template x-if="reviewForm.trackedFile">
+                    <span class="badge mt-2">ANONYMIZED AS "REVIEWER" &amp; READY</span>
+                  </template>
+                </div>
+              </div>
+
+              <button type="submit" :disabled="loading" class="btn-primary">
+                SUBMIT COMPLETED PEER REVIEW
+              </button>
+            </form>
+          </template>
+
+          <!-- Read-Only Submitted Confirmation -->
+          <template x-if="currentReviewAssignment.status === 'SUBMITTED'">
+            <div class="border border-black p-6 bg-[#F5F5F5] space-y-3">
+              <div class="flex items-center gap-2">
+                <span class="badge badge-inverted">REVIEW SUBMITTED</span>
+                <span class="badge" x-text="currentReviewAssignment.savedResponses.recommendation"></span>
+              </div>
+              <p class="text-sm">Thank you for completing this double-blind review. Your submitted comments to the author are archived below for your reference:</p>
+              <div class="bg-white border border-black p-4 text-xs whitespace-pre-line" x-text="currentReviewAssignment.savedResponses.commentsToAuthor"></div>
+            </div>
+          </template>
+
+        </div>
+      </template>
     </section>
 
   </main>
@@ -1366,20 +1747,18 @@
       </div>
 
       <div>
-        <label class="block font-mono-code text-xs uppercase font-semibold mb-1">Email Subject (Merge tags resolve automatically on send)</label>
+        <label class="block font-mono-code text-xs uppercase font-semibold mb-1">Email Subject</label>
         <input type="text" x-model="triageModal.subject" class="input-mono font-mono-code text-xs" />
       </div>
 
       <div>
-        <label class="block font-mono-code text-xs uppercase font-semibold mb-1">Email Body (Keep <code>{{ActionLink}}</code> so the invited author gets their portal link)</label>
+        <label class="block font-mono-code text-xs uppercase font-semibold mb-1">Email Body (Keep <code>{{ActionLink}}</code> for portal access)</label>
         <textarea rows="9" x-model="triageModal.body" class="input-mono font-mono-code text-xs leading-relaxed"></textarea>
       </div>
 
       <div class="flex justify-end gap-2 border-t border-black pt-3">
         <button @click="triageModal.open = false" class="btn-secondary">CANCEL</button>
-        <button @click="confirmTriageOrDirectInvite()" :disabled="loading" class="btn-primary">
-          CONFIRM &amp; SEND EMAIL
-        </button>
+        <button @click="confirmTriageOrDirectInvite()" :disabled="loading" class="btn-primary">CONFIRM &amp; SEND EMAIL</button>
       </div>
     </div>
   </div>
@@ -1390,7 +1769,7 @@
   <div x-show="extendModal.open" x-cloak class="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
     <div class="bg-white border-2 border-black max-w-md w-full p-6 space-y-4">
       <h3 class="font-mono-code text-sm uppercase font-bold border-b border-black pb-2">
-        Refresh Link &amp; Set Due Date (<span x-text="extendModal.submissionId"></span>)
+        Refresh Author Link &amp; Due Date (<span x-text="extendModal.submissionId"></span>)
       </h3>
       <div>
         <label class="block font-mono-code text-xs uppercase font-semibold mb-1">Chapter / Revision Due Date</label>
@@ -1425,7 +1804,181 @@
   </div>
 
   <!-- ===================================================================== -->
-  <!-- MODAL 5: GENERIC PREVIEW & SEND EMAIL MODAL                           -->
+  <!-- MODAL 5 (PHASE 4): INVITE PEER REVIEWER MODAL                         -->
+  <!-- ===================================================================== -->
+  <div x-show="reviewerInviteModal.open" x-cloak class="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
+    <div class="bg-white border-2 border-black max-w-2xl w-full p-6 space-y-4 max-h-[92vh] overflow-y-auto">
+      <div class="flex items-center justify-between border-b border-black pb-3">
+        <div>
+          <h3 class="font-mono-code text-sm uppercase font-bold">
+            Invite Peer Reviewer — <span x-text="reviewerInviteModal.submissionId + ' (v' + reviewerInviteModal.version + ')'"></span>
+          </h3>
+          <p class="text-xs text-[#525252]" x-text="reviewerInviteModal.chapterTitle"></p>
+        </div>
+        <button @click="reviewerInviteModal.open = false" class="btn-secondary py-1 px-2">CLOSE [X]</button>
+      </div>
+
+      <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
+        <div>
+          <label class="block font-mono-code text-xs uppercase font-semibold mb-1">Reviewer Full Name *</label>
+          <input type="text" x-model="reviewerInviteModal.reviewerName" placeholder="Prof. Sam Taylor" class="input-mono text-xs" />
+        </div>
+        <div>
+          <label class="block font-mono-code text-xs uppercase font-semibold mb-1">Reviewer Email *</label>
+          <input type="email" x-model="reviewerInviteModal.reviewerEmail" placeholder="s.taylor@univ.ac.uk" class="input-mono font-mono-code text-xs" />
+        </div>
+        <div>
+          <label class="block font-mono-code text-xs uppercase font-semibold mb-1">Affiliation (Optional)</label>
+          <input type="text" x-model="reviewerInviteModal.reviewerAffiliation" placeholder="University" class="input-mono text-xs" />
+        </div>
+      </div>
+
+      <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
+        <div>
+          <label class="block font-mono-code text-xs uppercase font-semibold mb-1">Accept-By Deadline *</label>
+          <input type="date" x-model="reviewerInviteModal.acceptDueDate" class="input-mono font-mono-code text-xs" />
+          <p class="text-[10px] text-[#525252] mt-0.5">Auto-expires at midnight if unanswered.</p>
+        </div>
+        <div>
+          <label class="block font-mono-code text-xs uppercase font-semibold mb-1">Review Turnaround Due *</label>
+          <input type="date" x-model="reviewerInviteModal.reviewDueDate" class="input-mono font-mono-code text-xs" />
+        </div>
+        <div>
+          <label class="block font-mono-code text-xs uppercase font-semibold mb-1">CC (Optional)</label>
+          <input type="text" x-model="reviewerInviteModal.cc" class="input-mono font-mono-code text-xs" />
+        </div>
+      </div>
+
+      <div>
+        <label class="block font-mono-code text-xs uppercase font-semibold mb-1">Email Subject</label>
+        <input type="text" x-model="reviewerInviteModal.subject" class="input-mono font-mono-code text-xs" />
+      </div>
+
+      <div>
+        <label class="block font-mono-code text-xs uppercase font-semibold mb-1">
+          Email Body (Keep <code>{{AcceptLink}}</code> and <code>{{DeclineLink}}</code> for one-click response)
+        </label>
+        <textarea rows="10" x-model="reviewerInviteModal.body" class="input-mono font-mono-code text-xs leading-relaxed"></textarea>
+      </div>
+
+      <div class="flex justify-end gap-2 border-t border-black pt-3">
+        <button @click="reviewerInviteModal.open = false" class="btn-secondary">CANCEL</button>
+        <button @click="confirmInviteReviewer()" :disabled="loading" class="btn-primary">CREATE INVITE &amp; SEND EMAIL</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===================================================================== -->
+  <!-- MODAL 6 (PHASE 4): REMIND / EXTEND REVIEWER DEADLINE                  -->
+  <!-- ===================================================================== -->
+  <div x-show="reviewerExtendModal.open" x-cloak class="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
+    <div class="bg-white border-2 border-black max-w-md w-full p-6 space-y-4">
+      <h3 class="font-mono-code text-sm uppercase font-bold border-b border-black pb-2">
+        Remind / Extend Reviewer (<span x-text="reviewerExtendModal.reviewerName"></span>)
+      </h3>
+      <div class="grid grid-cols-2 gap-3">
+        <div>
+          <label class="block font-mono-code text-xs uppercase font-semibold mb-1">Accept-By Date</label>
+          <input type="date" x-model="reviewerExtendModal.acceptDueDate" class="input-mono font-mono-code text-xs" />
+        </div>
+        <div>
+          <label class="block font-mono-code text-xs uppercase font-semibold mb-1">Review Due Date</label>
+          <input type="date" x-model="reviewerExtendModal.reviewDueDate" class="input-mono font-mono-code text-xs" />
+        </div>
+      </div>
+      <div class="flex justify-end gap-2 pt-2">
+        <button @click="reviewerExtendModal.open = false" class="btn-secondary">CANCEL</button>
+        <button @click="executeReviewerRefreshAndOpenEmail()" :disabled="loading" class="btn-primary">
+          REFRESH LINK &amp; PREVIEW REMINDER
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===================================================================== -->
+  <!-- MODAL 7 (PHASE 4): EDITORIAL DECISION & R&R PREVIEW MODAL             -->
+  <!-- ===================================================================== -->
+  <div x-show="decisionModal.open" x-cloak class="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
+    <div class="bg-white border-2 border-black max-w-2xl w-full p-6 space-y-4 max-h-[92vh] overflow-y-auto">
+      <div class="flex items-center justify-between border-b border-black pb-3">
+        <div>
+          <h3 class="font-mono-code text-sm uppercase font-bold">
+            Record Editorial Decision — <span x-text="decisionModal.submissionId + ' (v' + decisionModal.version + ')'"></span>
+          </h3>
+          <p class="text-xs text-[#525252]" x-text="decisionModal.chapterTitle"></p>
+        </div>
+        <button @click="decisionModal.open = false" class="btn-secondary py-1 px-2">CLOSE [X]</button>
+      </div>
+
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+        <div>
+          <label class="block font-mono-code text-xs uppercase font-semibold mb-1">Editorial Decision *</label>
+          <select x-model="decisionModal.decision" @change="populateDecisionTemplateForChoice()" class="input-mono font-mono-code text-xs font-bold">
+            <option value="ACCEPT">ACCEPT CHAPTER</option>
+            <option value="MINOR_REVISION">MINOR REVISION (R&amp;R)</option>
+            <option value="MAJOR_REVISION">MAJOR REVISION (R&amp;R)</option>
+            <option value="REJECT">REJECT CHAPTER</option>
+          </select>
+        </div>
+
+        <div x-show="decisionModal.decision === 'MINOR_REVISION' || decisionModal.decision === 'MAJOR_REVISION'">
+          <label class="block font-mono-code text-xs uppercase font-semibold mb-1">Revised Manuscript Due Date *</label>
+          <input type="date" x-model="decisionModal.manuscriptDueDate" class="input-mono font-mono-code text-xs" />
+        </div>
+      </div>
+
+      <!-- Optional Scrubbed Reviewer `.docx` Attachments -->
+      <template x-if="decisionModal.availableTrackedReviews.length > 0">
+        <div class="border border-black p-3 bg-[#F5F5F5] space-y-1.5 text-xs">
+          <div class="font-mono-code uppercase font-bold">Attach Anonymized Tracked-Changes .docx to Decision Email:</div>
+          <template x-for="tr in decisionModal.availableTrackedReviews" :key="tr.reviewId">
+            <label class="flex items-center gap-2 cursor-pointer">
+              <input
+                type="checkbox"
+                :checked="decisionModal.attachReviewIds.includes(tr.reviewId)"
+                @change="toggleAttachTrackedReview(tr.reviewId)"
+                class="w-4 h-4 accent-black"
+              />
+              <span class="font-mono-code" x-text="decisionModal.submissionId + '_v' + tr.version + '_' + tr.reviewerSlot + '.docx (' + tr.recommendation + ')'"></span>
+            </label>
+          </template>
+        </div>
+      </template>
+
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+        <div>
+          <label class="block font-mono-code text-xs uppercase font-semibold mb-1">To (Corresponding Author)</label>
+          <input type="email" x-model="decisionModal.corrAuthorEmail" class="input-mono font-mono-code text-xs" />
+        </div>
+        <div>
+          <label class="block font-mono-code text-xs uppercase font-semibold mb-1">CC (Co-Authors / Co-Editors)</label>
+          <input type="text" x-model="decisionModal.cc" class="input-mono font-mono-code text-xs" />
+        </div>
+      </div>
+
+      <div>
+        <label class="block font-mono-code text-xs uppercase font-semibold mb-1">Email Subject</label>
+        <input type="text" x-model="decisionModal.subject" class="input-mono font-mono-code text-xs" />
+      </div>
+
+      <div>
+        <label class="block font-mono-code text-xs uppercase font-semibold mb-1">
+          Decision Letter Body (Anonymized <code>Comments_To_Author</code> pre-merged; keep <code>{{ActionLink}}</code> on R&amp;R)
+        </label>
+        <textarea rows="12" x-model="decisionModal.body" class="input-mono font-mono-code text-xs leading-relaxed"></textarea>
+      </div>
+
+      <div class="flex justify-end gap-2 border-t border-black pt-3">
+        <button @click="decisionModal.open = false" class="btn-secondary">CANCEL</button>
+        <button @click="confirmEditorialDecision()" :disabled="loading" class="btn-primary">
+          RECORD DECISION &amp; SEND LETTER
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===================================================================== -->
+  <!-- MODAL 8: GENERIC PREVIEW & SEND EMAIL MODAL                           -->
   <!-- ===================================================================== -->
   <div x-show="emailModal.open" x-cloak class="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
     <div class="bg-white border-2 border-black max-w-2xl w-full p-6 space-y-4 max-h-[92vh] overflow-y-auto">
