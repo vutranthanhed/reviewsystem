@@ -1,19 +1,16 @@
 /**
- * LEVMS v2.1 — Phase 2 Alpine.js Application Store
- * Covers: Auth/OTP Recovery, Multi-Role Switcher, Public Catalog Shell,
- * Book Manager, Co-Editors, Immutable Form Builders (`f_xxxx`),
- * Public Template File Manager, Editable Email Templates & Email Preview Modal.
+ * LEVMS v2.1 — Complete Alpine.js Application Store (Phases 1, 2 & 3)
  */
 document.addEventListener('alpine:init', () => {
   Alpine.data('levmsApp', () => ({
     config: window.LEVMS_CONFIG,
     loading: false,
     loadingMessage: 'Loading...',
-    banner: { type: '', text: '' }, // type: 'info' | 'error'
+    banner: { type: '', text: '' },
 
     // Navigation & Auth State
     activeTopView: 'PUBLIC', // 'PUBLIC' | 'LOGIN' | 'EDITOR' | 'AUTHOR' | 'REVIEWER'
-    workspace: null,         // Populated when signed in
+    workspace: null,
     mailQuotaRemaining: null,
 
     // Login / 6-Digit OTP State
@@ -23,16 +20,27 @@ document.addEventListener('alpine:init', () => {
       otpStep: false
     },
 
-    // Public Hub State
+    // Public Hub & Dynamic Abstract Form State
     publicBooks: [],
     selectedPublicBook: null,
+    publicAbsForm: {
+      renderedAt: 0,
+      websiteUrl: '', // CSS-hidden honeypot
+      corrAuthorName: '',
+      corrAuthorEmail: '',
+      chapterTitle: '',
+      customFields: {},
+      privacyAccepted: false,
+      submittedSuccessId: ''
+    },
 
     // Editor Workspace State
     editorBooks: [],
     activeBookId: '',
     editorSubTab: 'SETTINGS', // 'SETTINGS' | 'COEDITORS' | 'ABS_BUILDER' | 'REV_BUILDER' | 'TEMPLATES' | 'WORKFLOW'
+    workflowPane: 'ABSTRACTS', // 'ABSTRACTS' | 'MANUSCRIPTS'
 
-    // Book Form State (Create / Edit)
+    // Book Form State
     isCreatingBook: false,
     bookForm: {
       bookId: '',
@@ -46,29 +54,84 @@ document.addEventListener('alpine:init', () => {
     },
 
     // Public Template Upload State
-    tplUpload: {
-      label: '',
-      file: null
-    },
+    tplUpload: { label: '', file: null },
 
     // Co-Editors State
     bookCoEditors: [],
-    coEditorForm: {
-      email: '',
-      fullName: '',
-      affiliation: ''
-    },
+    coEditorForm: { email: '', fullName: '', affiliation: '' },
 
-    // Dynamic Form Builders State (`Abstract` & `Review`)
+    // Dynamic Form Builders State
     builderFields: [],
     builderDirty: false,
 
     // Email Templates State
-    emailTemplatesScope: 'BOOK', // 'BOOK' | 'GLOBAL_DEFAULT'
+    emailTemplatesScope: 'BOOK',
     emailTemplates: [],
     editingTemplate: null,
 
-    // Semi-Automated Preview & Send Email Modal (Section 8)
+    // Phase 3: Editor Abstract Triage, Excel Importer & Chapter Overview State
+    bookAbstracts: [],
+    abstractStatusFilter: 'ALL',
+    expandedAbstractId: '',
+    excelImportModal: {
+      open: false,
+      filename: '',
+      headers: [],
+      rawRows: [],
+      markReceiptPending: false,
+      columnMap: { chapterTitle: '', corrAuthorName: '', corrAuthorEmail: '', custom: {} }
+    },
+    triageModal: {
+      open: false,
+      mode: 'ABSTRACT_INVITE', // 'ABSTRACT_INVITE' | 'ABSTRACT_REJECT' | 'DIRECT_INVITE'
+      abstractId: '',
+      corrAuthorName: '',
+      corrAuthorEmail: '',
+      chapterTitle: '',
+      manuscriptDueDate: '',
+      cc: '',
+      subject: '',
+      body: ''
+    },
+    bookManuscripts: [],
+    coiAssignModal: {
+      open: false,
+      submissionId: '',
+      handlingEditorEmail: ''
+    },
+    extendModal: {
+      open: false,
+      submissionId: '',
+      manuscriptDueDate: ''
+    },
+
+    // Phase 3: Invited Corresponding Author Portal State
+    mySubmissions: [],
+    activeAuthorSubId: '',
+    authorUploadForm: {
+      chapterTitle: '',
+      abstractText: '',
+      keywords: '',
+      coAuthors: [],
+      declarations: {
+        coi: { choice: 'NO', details: '' },
+        funding: { choice: 'NO', details: '' },
+        aiUse: { choice: 'NO', details: '' },
+        ethics: { choice: 'NO', details: '' },
+        copyright: { choice: 'NO', details: '' }
+      },
+      anonymityConfirmed: false,
+      trackedChangesWarning: false,
+      trackedChangesAcceptedOverride: false,
+      scrubbedFiles: {
+        blind: null,      // { filename, base64, hadTrackedOrComments }
+        titlePage: null,  // { filename, base64 } (unscrubbed editor-only title page)
+        response: null,   // { filename, base64, hadTrackedOrComments }
+        checklist: null   // { filename, base64, hadTrackedOrComments }
+      }
+    },
+
+    // Reusable Preview & Send Email Modal
     emailModal: {
       open: false,
       bookId: '',
@@ -87,14 +150,12 @@ document.addEventListener('alpine:init', () => {
       const target = params.get('target') || '';
       const directBookRef = params.get('book');
 
-      // 1. Magic Link Handler (`?token=...`)
       if (magicToken) {
         await this.consumeMagicLink(magicToken, target);
         window.history.replaceState({}, document.title, window.location.pathname);
         return;
       }
 
-      // 2. Restore Existing Session (`levms_v1_session`)
       const savedSession = localStorage.getItem(this.config.STORAGE_KEYS.SESSION);
       if (savedSession) {
         try {
@@ -109,14 +170,12 @@ document.addEventListener('alpine:init', () => {
         }
       }
 
-      // 3. Direct Unlisted/Public Book URL (`?book=EMI27`)
       if (directBookRef) {
         this.activeTopView = 'PUBLIC';
         await this.openPublicBook(directBookRef);
         return;
       }
 
-      // 4. Default Landing View
       if (this.workspace && this.workspace.availableWorkspaces.length > 0) {
         const savedTab = localStorage.getItem(this.config.STORAGE_KEYS.ACTIVE_WORKSPACE);
         if (savedTab && this.workspace.availableWorkspaces.includes(savedTab)) {
@@ -130,7 +189,7 @@ document.addEventListener('alpine:init', () => {
     },
 
     // ========================================================================
-    // UI HELPERS
+    // SHARED UI HELPERS
     // ========================================================================
 
     setLoading(flag, msg = 'Processing...') {
@@ -158,17 +217,36 @@ document.addEventListener('alpine:init', () => {
     get shareableBookUrl() {
       const b = this.currentEditorBook;
       if (!b) return '';
-      const base = window.location.origin + window.location.pathname;
-      return base + '?book=' + encodeURIComponent(b.bookCode);
+      return window.location.origin + window.location.pathname + '?book=' + encodeURIComponent(b.bookCode);
+    },
+
+    get filteredBookAbstracts() {
+      if (this.abstractStatusFilter === 'ALL') return this.bookAbstracts;
+      return this.bookAbstracts.filter(a => a.status === this.abstractStatusFilter);
+    },
+
+    get currentAuthorSubmission() {
+      return this.mySubmissions.find(s => s.submissionId === this.activeAuthorSubId) || null;
+    },
+
+    defaultDatePlusDays(days) {
+      const d = new Date(Date.now() + days * 24 * 60 * 60 * 1000);
+      return d.toISOString().slice(0, 10);
     },
 
     copyText(txt) {
       navigator.clipboard.writeText(txt);
-      this.showInfo('Copied URL to clipboard: ' + txt);
+      this.showInfo('Copied to clipboard: ' + txt);
+    },
+
+    resolveFieldLabel(book, fieldId) {
+      if (!book || !Array.isArray(book.abstractSchema)) return fieldId;
+      const found = book.abstractSchema.find(f => f.id === fieldId);
+      return found ? found.label : fieldId;
     },
 
     // ========================================================================
-    // PUBLIC HUB & DIRECT BOOK VIEW
+    // PUBLIC HUB & ANTI-SPAM DYNAMIC ABSTRACT INTAKE
     // ========================================================================
 
     async loadPublicHub() {
@@ -186,11 +264,70 @@ document.addEventListener('alpine:init', () => {
     },
 
     async openPublicBook(bookRef) {
+      this.clearBanner();
       try {
-        this.setLoading(true, 'Loading volume details...');
+        this.setLoading(true, 'Loading volume call & abstract form...');
         const res = await LevmsApi.call('getPublicBookDetail', { bookRef: bookRef, sessionToken: '' });
         this.selectedPublicBook = res.book;
+        this.resetPublicAbstractForm(res.book);
         this.activeTopView = 'PUBLIC';
+      } catch (err) {
+        this.showError(err);
+      } finally {
+        this.setLoading(false);
+      }
+    },
+
+    resetPublicAbstractForm(book) {
+      const customInit = {};
+      if (book && Array.isArray(book.abstractSchema)) {
+        book.abstractSchema.forEach(f => {
+          if (f.type === 'checkboxes') customInit[f.id] = [];
+          else if (f.type !== 'section_header') customInit[f.id] = '';
+        });
+      }
+      this.publicAbsForm = {
+        renderedAt: Date.now(),
+        websiteUrl: '',
+        corrAuthorName: '',
+        corrAuthorEmail: '',
+        chapterTitle: '',
+        customFields: customInit,
+        privacyAccepted: false,
+        submittedSuccessId: ''
+      };
+    },
+
+    togglePublicCheckbox(fieldId, optValue) {
+      if (!Array.isArray(this.publicAbsForm.customFields[fieldId])) {
+        this.publicAbsForm.customFields[fieldId] = [];
+      }
+      const arr = this.publicAbsForm.customFields[fieldId];
+      const idx = arr.indexOf(optValue);
+      if (idx === -1) arr.push(optValue);
+      else arr.splice(idx, 1);
+    },
+
+    async submitPublicAbstractForm() {
+      this.clearBanner();
+      if (!this.selectedPublicBook) return;
+
+      const elapsedMs = Date.now() - (this.publicAbsForm.renderedAt || 0);
+      try {
+        this.setLoading(true, 'Submitting abstract...');
+        const res = await LevmsApi.call('submitPublicAbstract', {
+          sessionToken: '',
+          bookId: this.selectedPublicBook.bookId,
+          websiteUrl: this.publicAbsForm.websiteUrl,
+          elapsedMs: elapsedMs,
+          corrAuthorName: this.publicAbsForm.corrAuthorName,
+          corrAuthorEmail: this.publicAbsForm.corrAuthorEmail,
+          chapterTitle: this.publicAbsForm.chapterTitle,
+          customFields: this.publicAbsForm.customFields,
+          privacyAccepted: this.publicAbsForm.privacyAccepted
+        });
+        this.publicAbsForm.submittedSuccessId = res.abstractId;
+        this.showInfo(res.message);
       } catch (err) {
         this.showError(err);
       } finally {
@@ -222,6 +359,13 @@ document.addEventListener('alpine:init', () => {
       if (quota !== undefined && quota !== null) {
         this.mailQuotaRemaining = quota;
       }
+    },
+
+    async refreshWorkspaceSummary() {
+      try {
+        const res = await LevmsApi.call('getSessionWorkspace');
+        this.applyAuthenticatedWorkspace(res.workspace, res.mailQuotaRemaining);
+      } catch (ignore) {}
     },
 
     async requestLoginOtp() {
@@ -281,6 +425,7 @@ document.addEventListener('alpine:init', () => {
         this.applyAuthenticatedWorkspace(res.workspace, null);
 
         if (res.matchedContext && res.matchedContext.role === 'AUTHOR') {
+          this.activeAuthorSubId = res.matchedContext.submissionId || '';
           await this.switchWorkspace('AUTHOR');
         } else if (res.matchedContext && res.matchedContext.role === 'REVIEWER') {
           await this.switchWorkspace('REVIEWER');
@@ -302,6 +447,8 @@ document.addEventListener('alpine:init', () => {
 
       if (roleTab === 'EDITOR') {
         await this.loadEditorBooks();
+      } else if (roleTab === 'AUTHOR') {
+        await this.loadAuthorPortal();
       }
     },
 
@@ -315,13 +462,14 @@ document.addEventListener('alpine:init', () => {
         localStorage.removeItem(this.config.STORAGE_KEYS.ACTIVE_WORKSPACE);
         this.workspace = null;
         this.editorBooks = [];
+        this.mySubmissions = [];
         this.setLoading(false);
         await this.loadPublicHub();
       }
     },
 
     // ========================================================================
-    // EDITOR WORKSPACE: BOOK MANAGER & PUBLIC FILES
+    // EDITOR WORKSPACE: BOOK SETTINGS, CO-EDITORS, BUILDERS & TEMPLATES
     // ========================================================================
 
     async loadEditorBooks() {
@@ -386,7 +534,7 @@ document.addEventListener('alpine:init', () => {
     async saveBookSettings() {
       this.clearBanner();
       try {
-        this.setLoading(true, 'Saving volume settings & verifying Drive folders...');
+        this.setLoading(true, 'Saving volume settings...');
         const res = await LevmsApi.call('saveBook', this.bookForm);
         this.isCreatingBook = false;
         localStorage.setItem(this.config.STORAGE_KEYS.ACTIVE_BOOK_ID, res.bookId);
@@ -416,6 +564,8 @@ document.addEventListener('alpine:init', () => {
       } else if (tab === 'TEMPLATES') {
         this.emailTemplatesScope = 'BOOK';
         await this.loadEmailTemplates();
+      } else if (tab === 'WORKFLOW') {
+        await this.loadEditorWorkflowData();
       }
     },
 
@@ -460,10 +610,6 @@ document.addEventListener('alpine:init', () => {
         this.setLoading(false);
       }
     },
-
-    // ========================================================================
-    // CO-EDITORS MANAGER
-    // ========================================================================
 
     async loadCoEditors() {
       try {
@@ -514,10 +660,6 @@ document.addEventListener('alpine:init', () => {
       }
     },
 
-    // ========================================================================
-    // IMMUTABLE-ID (`f_xxxx`) GOOGLE-FORMS-STYLE BUILDERS
-    // ========================================================================
-
     addBuilderField(type) {
       this.builderFields.push({
         id: LevmsApi.generateImmutableFieldId(),
@@ -555,10 +697,7 @@ document.addEventListener('alpine:init', () => {
     },
 
     updateFieldOptionsCsv(field, rawText) {
-      field.options = String(rawText || '')
-        .split('\n')
-        .map(s => s.trim())
-        .filter(Boolean);
+      field.options = String(rawText || '').split('\n').map(s => s.trim()).filter(Boolean);
       this.builderDirty = true;
     },
 
@@ -572,13 +711,10 @@ document.addEventListener('alpine:init', () => {
           fields: this.builderFields
         });
         this.builderFields = res.schema;
-        if (schemaType === 'ABSTRACT') {
-          this.currentEditorBook.abstractSchema = res.schema;
-        } else {
-          this.currentEditorBook.reviewSchema = res.schema;
-        }
+        if (schemaType === 'ABSTRACT') this.currentEditorBook.abstractSchema = res.schema;
+        else this.currentEditorBook.reviewSchema = res.schema;
         this.builderDirty = false;
-        this.showInfo(schemaType + ' form schema saved with immutable field IDs.');
+        this.showInfo(schemaType + ' form schema saved.');
       } catch (err) {
         this.showError(err);
       } finally {
@@ -586,21 +722,13 @@ document.addEventListener('alpine:init', () => {
       }
     },
 
-    // ========================================================================
-    // EMAIL TEMPLATES & PREVIEW-AND-SEND MODAL
-    // ========================================================================
-
     async loadEmailTemplates() {
-      const targetBookId = this.emailTemplatesScope === 'GLOBAL_DEFAULT'
-        ? 'GLOBAL_DEFAULT'
-        : this.activeBookId;
+      const targetBookId = this.emailTemplatesScope === 'GLOBAL_DEFAULT' ? 'GLOBAL_DEFAULT' : this.activeBookId;
       try {
         this.setLoading(true, 'Loading email templates...');
         const res = await LevmsApi.call('listEmailTemplates', { bookId: targetBookId });
         this.emailTemplates = res.templates || [];
-        this.editingTemplate = this.emailTemplates[0]
-          ? JSON.parse(JSON.stringify(this.emailTemplates[0]))
-          : null;
+        this.editingTemplate = this.emailTemplates[0] ? JSON.parse(JSON.stringify(this.emailTemplates[0])) : null;
       } catch (err) {
         this.showError(err);
       } finally {
@@ -614,9 +742,7 @@ document.addEventListener('alpine:init', () => {
 
     async saveEditedTemplate() {
       if (!this.editingTemplate) return;
-      const targetBookId = this.emailTemplatesScope === 'GLOBAL_DEFAULT'
-        ? 'GLOBAL_DEFAULT'
-        : this.activeBookId;
+      const targetBookId = this.emailTemplatesScope === 'GLOBAL_DEFAULT' ? 'GLOBAL_DEFAULT' : this.activeBookId;
       try {
         this.setLoading(true, 'Saving email template...');
         const res = await LevmsApi.call('saveEmailTemplate', {
@@ -635,6 +761,466 @@ document.addEventListener('alpine:init', () => {
         this.setLoading(false);
       }
     },
+
+    // ========================================================================
+    // PHASE 3: EDITOR WORKFLOW — ABSTRACTS, EXCEL MAPPER & MANUSCRIPTS
+    // ========================================================================
+
+    async loadEditorWorkflowData() {
+      if (!this.activeBookId) return;
+      try {
+        this.setLoading(true, 'Loading volume abstracts & manuscripts...');
+        const [absRes, msRes, tplRes, coEdRes] = await Promise.all([
+          LevmsApi.call('listBookAbstracts', { bookId: this.activeBookId }),
+          LevmsApi.call('listBookManuscripts', { bookId: this.activeBookId }),
+          LevmsApi.call('listEmailTemplates', { bookId: this.activeBookId }),
+          LevmsApi.call('listBookCoEditors', { bookId: this.activeBookId })
+        ]);
+        this.bookAbstracts = absRes.abstracts || [];
+        this.bookManuscripts = msRes.manuscripts || [];
+        this.emailTemplates = tplRes.templates || [];
+        this.bookCoEditors = coEdRes.editors || [];
+
+        if (this.currentEditorBook) {
+          this.currentEditorBook.stats.abstracts = this.bookAbstracts.length;
+          this.currentEditorBook.stats.manuscripts = this.bookManuscripts.length;
+          this.currentEditorBook.bookCodeLocked = this.bookManuscripts.length > 0;
+        }
+      } catch (err) {
+        this.showError(err);
+      } finally {
+        this.setLoading(false);
+      }
+    },
+
+    // --- Excel Importer ---
+    async handleExcelFilePicked(event) {
+      const file = event.target.files[0];
+      event.target.value = '';
+      if (!file || !this.currentEditorBook) return;
+
+      try {
+        this.setLoading(true, 'Reading Excel spreadsheet...');
+        const parsed = await LevmsExcelImporter.parseSpreadsheet(file);
+        const suggested = LevmsExcelImporter.suggestColumnMap(
+          parsed.headers,
+          this.currentEditorBook.abstractSchema || []
+        );
+
+        this.excelImportModal = {
+          open: true,
+          filename: file.name,
+          headers: parsed.headers,
+          rawRows: parsed.rawRows,
+          markReceiptPending: false,
+          columnMap: suggested
+        };
+      } catch (err) {
+        this.showError(err);
+      } finally {
+        this.setLoading(false);
+      }
+    },
+
+    async executeExcelBatchImport() {
+      try {
+        const batchRows = LevmsExcelImporter.buildBatchRows(
+          this.excelImportModal.rawRows,
+          this.excelImportModal.columnMap
+        );
+        this.setLoading(true, 'Importing ' + batchRows.length + ' abstracts into Google Sheets...');
+        const res = await LevmsApi.call('importAbstractsBatch', {
+          bookId: this.activeBookId,
+          rows: batchRows,
+          markReceiptPending: this.excelImportModal.markReceiptPending
+        });
+        this.bookAbstracts = res.abstracts || [];
+        if (this.currentEditorBook) {
+          this.currentEditorBook.stats.abstracts = this.bookAbstracts.length;
+        }
+        this.excelImportModal.open = false;
+        this.showInfo('Imported ' + res.importedCount + ' abstracts from Excel.');
+      } catch (err) {
+        this.showError(err);
+      } finally {
+        this.setLoading(false);
+      }
+    },
+
+    // --- Abstract Triage & Direct Chapter Invite Modal ---
+    findBookTemplate(triggerKey) {
+      return this.emailTemplates.find(t => t.triggerKey === triggerKey) || { subjectTemplate: '', bodyTemplate: '' };
+    },
+
+    openAbstractTriageModal(abs, decision) {
+      const isInvite = decision === 'INVITE';
+      const tpl = this.findBookTemplate(isInvite ? 'ABS_ACCEPT_INVITE' : 'ABS_REJECT');
+      const dueDefault = this.defaultDatePlusDays(60);
+
+      this.triageModal = {
+        open: true,
+        mode: isInvite ? 'ABSTRACT_INVITE' : 'ABSTRACT_REJECT',
+        abstractId: abs.abstractId,
+        corrAuthorName: abs.corrAuthorName,
+        corrAuthorEmail: abs.corrAuthorEmail,
+        chapterTitle: abs.chapterTitle,
+        manuscriptDueDate: dueDefault,
+        cc: '',
+        subject: tpl.subjectTemplate,
+        body: tpl.bodyTemplate
+      };
+    },
+
+    openDirectInviteModal() {
+      const tpl = this.findBookTemplate('ABS_ACCEPT_INVITE');
+      this.triageModal = {
+        open: true,
+        mode: 'DIRECT_INVITE',
+        abstractId: '',
+        corrAuthorName: '',
+        corrAuthorEmail: '',
+        chapterTitle: '',
+        manuscriptDueDate: this.defaultDatePlusDays(60),
+        cc: '',
+        subject: tpl.subjectTemplate,
+        body: tpl.bodyTemplate
+      };
+    },
+
+    async confirmTriageOrDirectInvite() {
+      try {
+        this.setLoading(true, 'Recording decision & dispatching email...');
+        if (this.triageModal.mode === 'DIRECT_INVITE') {
+          const res = await LevmsApi.call('createDirectChapterInvite', {
+            bookId: this.activeBookId,
+            chapterTitle: this.triageModal.chapterTitle,
+            corrAuthorName: this.triageModal.corrAuthorName,
+            corrAuthorEmail: this.triageModal.corrAuthorEmail,
+            manuscriptDueDate: this.triageModal.manuscriptDueDate,
+            emailPayload: {
+              send: true,
+              to: this.triageModal.corrAuthorEmail,
+              cc: this.triageModal.cc,
+              subject: this.triageModal.subject,
+              body: this.triageModal.body
+            }
+          });
+          this.mailQuotaRemaining = res.remainingDailyQuota;
+          this.triageModal.open = false;
+          this.workflowPane = 'MANUSCRIPTS';
+          await this.loadEditorWorkflowData();
+          await this.refreshWorkspaceSummary();
+          this.showInfo('Created chapter ' + res.submissionId + ' and sent author invitation.');
+        } else {
+          const decision = this.triageModal.mode === 'ABSTRACT_INVITE' ? 'INVITE' : 'REJECT';
+          const res = await LevmsApi.call('triageAbstract', {
+            abstractId: this.triageModal.abstractId,
+            decision: decision,
+            manuscriptDueDate: this.triageModal.manuscriptDueDate,
+            emailPayload: {
+              send: true,
+              to: this.triageModal.corrAuthorEmail,
+              cc: this.triageModal.cc,
+              subject: this.triageModal.subject,
+              body: this.triageModal.body
+            }
+          });
+          this.mailQuotaRemaining = res.remainingDailyQuota;
+          this.triageModal.open = false;
+          await this.loadEditorWorkflowData();
+          await this.refreshWorkspaceSummary();
+          this.showInfo(
+            decision === 'INVITE'
+              ? ('Accepted abstract as ' + res.submissionId + ' and sent full-chapter invite.')
+              : 'Recorded abstract rejection and notified author.'
+          );
+        }
+      } catch (err) {
+        this.showError(err);
+      } finally {
+        this.setLoading(false);
+      }
+    },
+
+    async editorWithdrawAbstract(abs) {
+      if (!confirm('Mark abstract ' + abs.abstractId + ' as WITHDRAWN?')) return;
+      try {
+        this.setLoading(true, 'Marking abstract withdrawn...');
+        await LevmsApi.call('withdrawSubmission', { abstractId: abs.abstractId });
+        await this.loadEditorWorkflowData();
+        this.showInfo('Abstract ' + abs.abstractId + ' marked WITHDRAWN.');
+      } catch (err) {
+        this.showError(err);
+      } finally {
+        this.setLoading(false);
+      }
+    },
+
+    async editorWithdrawManuscript(ms) {
+      if (!confirm('Mark chapter ' + ms.submissionId + ' as WITHDRAWN and revoke any active reviewer links?')) return;
+      try {
+        this.setLoading(true, 'Withdrawing chapter...');
+        await LevmsApi.call('withdrawSubmission', { submissionId: ms.submissionId });
+        await this.loadEditorWorkflowData();
+        this.showInfo('Chapter ' + ms.submissionId + ' marked WITHDRAWN.');
+      } catch (err) {
+        this.showError(err);
+      } finally {
+        this.setLoading(false);
+      }
+    },
+
+    openExtendOrResendModal(ms) {
+      this.extendModal = {
+        open: true,
+        submissionId: ms.submissionId,
+        manuscriptDueDate: ms.manuscriptDueDate || this.defaultDatePlusDays(30)
+      };
+    },
+
+    async executeExtendAndOpenEmail() {
+      try {
+        this.setLoading(true, 'Generating fresh magic link & updating due date...');
+        const res = await LevmsApi.call('resendOrExtendInvite', {
+          submissionId: this.extendModal.submissionId,
+          manuscriptDueDate: this.extendModal.manuscriptDueDate
+        });
+        this.extendModal.open = false;
+        await this.loadEditorWorkflowData();
+
+        const mc = res.mergeContext;
+        const tpl = this.findBookTemplate('ABS_ACCEPT_INVITE');
+        const subj = tpl.subjectTemplate
+          .replace(/\{\{BookCode\}\}/g, mc.BookCode)
+          .replace(/\{\{SubmissionID\}\}/g, mc.SubmissionID)
+          .replace(/\{\{ChapterTitle\}\}/g, mc.ChapterTitle);
+        const body = tpl.bodyTemplate
+          .replace(/\{\{RecipientName\}\}/g, mc.RecipientName)
+          .replace(/\{\{BookCode\}\}/g, mc.BookCode)
+          .replace(/\{\{BookTitle\}\}/g, mc.BookTitle)
+          .replace(/\{\{ChapterTitle\}\}/g, mc.ChapterTitle)
+          .replace(/\{\{SubmissionID\}\}/g, mc.SubmissionID)
+          .replace(/\{\{ManuscriptDeadline\}\}/g, mc.ManuscriptDeadline)
+          .replace(/\{\{ActionLink\}\}/g, mc.ActionLink);
+
+        this.openEmailPreviewModal({
+          bookId: this.activeBookId,
+          targetId: mc.SubmissionID,
+          to: mc.RecipientEmail,
+          cc: '',
+          subject: subj,
+          body: body
+        });
+      } catch (err) {
+        this.showError(err);
+      } finally {
+        this.setLoading(false);
+      }
+    },
+
+    openCoiAssignModal(ms) {
+      this.coiAssignModal = {
+        open: true,
+        submissionId: ms.submissionId,
+        handlingEditorEmail: ms.handlingEditorEmail || ''
+      };
+    },
+
+    async saveHandlingEditorOverride() {
+      try {
+        this.setLoading(true, 'Saving COI Handling Editor...');
+        await LevmsApi.call('setHandlingEditor', {
+          submissionId: this.coiAssignModal.submissionId,
+          handlingEditorEmail: this.coiAssignModal.handlingEditorEmail
+        });
+        this.coiAssignModal.open = false;
+        await this.loadEditorWorkflowData();
+        this.showInfo('Handling Editor updated for ' + this.coiAssignModal.submissionId + '.');
+      } catch (err) {
+        this.showError(err);
+      } finally {
+        this.setLoading(false);
+      }
+    },
+
+    async downloadProtectedDocx(submissionId, versionKey, fileKind, reviewId = '') {
+      try {
+        this.setLoading(true, 'Downloading private .docx file via API...');
+        const res = await LevmsApi.call('downloadProtectedFile', {
+          submissionId: submissionId,
+          versionKey: versionKey,
+          fileKind: fileKind,
+          reviewId: reviewId
+        });
+        LevmsApi.triggerBase64Download(res.base64, res.filename, res.mimeType);
+      } catch (err) {
+        this.showError(err);
+      } finally {
+        this.setLoading(false);
+      }
+    },
+
+    // ========================================================================
+    // PHASE 3: INVITED CORRESPONDING AUTHOR PORTAL (`v1` & `v2+` R&R)
+    // ========================================================================
+
+    async loadAuthorPortal() {
+      try {
+        this.setLoading(true, 'Loading your invited chapter submissions...');
+        const res = await LevmsApi.call('listMySubmissions');
+        this.mySubmissions = res.submissions || [];
+
+        if (this.mySubmissions.length > 0) {
+          const exists = this.mySubmissions.some(s => s.submissionId === this.activeAuthorSubId);
+          const pickId = exists ? this.activeAuthorSubId : this.mySubmissions[0].submissionId;
+          this.selectAuthorSubmission(pickId);
+        } else {
+          this.activeAuthorSubId = '';
+        }
+      } catch (err) {
+        this.showError(err);
+      } finally {
+        this.setLoading(false);
+      }
+    },
+
+    selectAuthorSubmission(submissionId) {
+      this.activeAuthorSubId = submissionId;
+      const sub = this.currentAuthorSubmission;
+      if (!sub) return;
+
+      const defaultDec = {
+        coi: { choice: 'NO', details: '' },
+        funding: { choice: 'NO', details: '' },
+        aiUse: { choice: 'NO', details: '' },
+        ethics: { choice: 'NO', details: '' },
+        copyright: { choice: 'NO', details: '' }
+      };
+
+      this.authorUploadForm = {
+        chapterTitle: sub.chapterTitle || '',
+        abstractText: sub.abstractText || '',
+        keywords: sub.keywords || '',
+        coAuthors: Array.isArray(sub.coAuthors) ? JSON.parse(JSON.stringify(sub.coAuthors)) : [],
+        declarations: Object.assign(defaultDec, JSON.parse(JSON.stringify(sub.declarations || {}))),
+        anonymityConfirmed: false,
+        trackedChangesWarning: false,
+        trackedChangesAcceptedOverride: false,
+        scrubbedFiles: {
+          blind: null,
+          titlePage: null,
+          response: null,
+          checklist: null
+        }
+      };
+    },
+
+    addCoAuthorRow() {
+      this.authorUploadForm.coAuthors.push({ name: '', affiliation: '', email: '', orcid: '' });
+    },
+
+    removeCoAuthorRow(idx) {
+      this.authorUploadForm.coAuthors.splice(idx, 1);
+    },
+
+    /**
+     * Runs client-side `JSZip` deep scrubber immediately when an Author selects a Blind `.docx`,
+     * R&R Response `.docx`, or Checklist `.docx` (Title Page stays unscrubbed for Editors).
+     */
+    async handleAuthorDocxSelected(slot, event) {
+      const file = event.target.files[0];
+      if (!file) {
+        this.authorUploadForm.scrubbedFiles[slot] = null;
+        return;
+      }
+
+      if (!/\.docx$/i.test(file.name)) {
+        event.target.value = '';
+        return this.showError('Only Microsoft Word (.docx) files are accepted.');
+      }
+
+      try {
+        if (slot === 'titlePage') {
+          this.setLoading(true, 'Preparing Title Page (.docx)...');
+          const base64 = await LevmsApi.fileToBase64(file);
+          this.authorUploadForm.scrubbedFiles.titlePage = {
+            filename: file.name,
+            base64: base64
+          };
+        } else {
+          this.setLoading(true, 'Scrubbing hidden OOXML author properties in browser...');
+          const scrubbed = await LevmsDocxScrubber.scrubFileToBase64(file, 'Author');
+          this.authorUploadForm.scrubbedFiles[slot] = {
+            filename: file.name,
+            base64: scrubbed.base64,
+            hadTrackedOrComments: scrubbed.hadTrackedOrComments
+          };
+
+          if (slot === 'blind') {
+            this.authorUploadForm.trackedChangesWarning = scrubbed.hadTrackedOrComments;
+            this.authorUploadForm.trackedChangesAcceptedOverride = false;
+          }
+        }
+      } catch (err) {
+        event.target.value = '';
+        this.authorUploadForm.scrubbedFiles[slot] = null;
+        this.showError(err);
+      } finally {
+        this.setLoading(false);
+      }
+    },
+
+    async submitAuthorChapterUpload() {
+      this.clearBanner();
+      const sub = this.currentAuthorSubmission;
+      if (!sub) return;
+
+      if (this.authorUploadForm.trackedChangesWarning && !this.authorUploadForm.trackedChangesAcceptedOverride) {
+        return this.showError('Your Blind Manuscript contains Tracked Changes or Word Comments. Either upload a clean version or tick the confirmation box to proceed with anonymized ("Author") edits.');
+      }
+
+      try {
+        this.setLoading(true, 'Verifying scrubbed .docx & uploading to private volume archive...');
+        const res = await LevmsApi.call('submitAuthorManuscript', {
+          submissionId: sub.submissionId,
+          chapterTitle: this.authorUploadForm.chapterTitle,
+          abstractText: this.authorUploadForm.abstractText,
+          keywords: this.authorUploadForm.keywords,
+          coAuthors: this.authorUploadForm.coAuthors,
+          declarations: this.authorUploadForm.declarations,
+          anonymityConfirmed: this.authorUploadForm.anonymityConfirmed,
+          files: this.authorUploadForm.scrubbedFiles
+        });
+        await this.loadAuthorPortal();
+        this.showInfo('Manuscript ' + res.submissionId + ' (v' + res.version + ') uploaded and verified.');
+      } catch (err) {
+        this.showError(err);
+      } finally {
+        this.setLoading(false);
+      }
+    },
+
+    async authorWithdrawChapter() {
+      const sub = this.currentAuthorSubmission;
+      if (!sub) return;
+      if (!confirm('Are you sure you wish to withdraw chapter ' + sub.submissionId + '? This action closes your submission link.')) return;
+
+      try {
+        this.setLoading(true, 'Withdrawing chapter submission...');
+        await LevmsApi.call('withdrawSubmission', { submissionId: sub.submissionId });
+        await this.loadAuthorPortal();
+        await this.refreshWorkspaceSummary();
+        this.showInfo('Chapter ' + sub.submissionId + ' has been withdrawn.');
+      } catch (err) {
+        this.showError(err);
+      } finally {
+        this.setLoading(false);
+      }
+    },
+
+    // ========================================================================
+    // GENERIC PREVIEW & SEND EMAIL MODAL
+    // ========================================================================
 
     openEmailPreviewModal({ bookId, targetId = '', to = '', cc = '', subject = '', body = '', onSent = null }) {
       this.emailModal = {
