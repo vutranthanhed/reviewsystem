@@ -1156,7 +1156,7 @@
     const hasCoMail = extractEmailsJs(target.coAuthors).length > 0;
     openModal("Withdraw Chapter Invitation — " + esc(target.submissionId), [
       '<div class="coi-banner" style="margin-bottom:0.85rem;">',
-      '  <strong>Confirm Chapter Invitation Withdrawal:</strong> This immediately revokes the author's one-click upload link (and any pending reviewer links) and marks <strong>' + esc(target.submissionId + " — " + target.chapterTitle) + '</strong> as <code>INVITATION WITHDRAWN</code>.',
+      '  <strong>Confirm Chapter Invitation Withdrawal:</strong> This immediately revokes the author&rsquo;s one-click upload link (and any pending reviewer links) and marks <strong>' + esc(target.submissionId + " — " + target.chapterTitle) + '</strong> as <code>INVITATION WITHDRAWN</code>.',
       '</div>',
       '<form id="withdrawChapterForm">',
       '  <div class="field"><label>Editorial Reason / Courtesy Note to Author ({{EDITOR_COMMENTS}})</label>',
@@ -1200,7 +1200,7 @@
   function openWithdrawReviewerModal(msObj, revObj) {
     openModal("Withdraw Peer Reviewer Invitation — " + esc(revObj.reviewerName), [
       '<div class="callout">',
-      '  <strong>Revoke Reviewer Access:</strong> Immediately deactivates <strong>' + esc(revObj.reviewerName) + '</strong>'s (<code>' + esc(revObj.reviewerEmail) + '</code>) one-click review link for <strong>' + esc(msObj.submissionId) + '</strong> and marks the assignment <code>WITHDRAWN</code>.',
+      '  <strong>Revoke Reviewer Access:</strong> Immediately deactivates <strong>' + esc(revObj.reviewerName) + '</strong>&rsquo;s (<code>' + esc(revObj.reviewerEmail) + '</code>) one-click review link for <strong>' + esc(msObj.submissionId) + '</strong> and marks the assignment <code>WITHDRAWN</code>.',
       '</div>',
       '<form id="withdrawReviewerForm">',
       '  <div class="field"><label>Optional Courtesy Note to Reviewer ({{EDITOR_COMMENTS}})</label>',
