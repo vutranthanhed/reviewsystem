@@ -1,7 +1,5 @@
 /**
- * ============================================================================
- * LEVMS v2.4 — Frontend Configuration
- * ============================================================================
+ * LEVMS v2.4 — Frontend Configuration (Pre-configured for reviewsystem)
  */
 window.LEVMS_CONFIG = {
   PORTAL_TITLE: "Edited Volume Review Portal",

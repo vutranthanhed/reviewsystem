@@ -1,5 +1,6 @@
 /**
- * LEVMS v2.4 — CORS-Safe Google Apps Script API Client
+ * LEVMS v2.3 — CORS-Safe Google Apps Script API Client
+ * Uses Content-Type: text/plain;charset=utf-8 so browsers never send blocked OPTIONS preflights.
  */
 window.LEVMS_API = (function () {
   async function call(action, payload) {

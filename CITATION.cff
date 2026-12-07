@@ -1,0 +1,17 @@
+cff-version: 1.2.0
+message: "If you use LEVMS to manage an edited volume or scholarly publication, please cite it using the metadata below."
+title: "LEVMS: Lightweight Edited-Volume Management System (Model A Self-Hosted Edition)"
+version: 2.3.0
+date-released: 2026-12-01
+license: MIT
+type: software
+authors:
+  - family-names: "Trần"
+    given-names: "Thanh Vũ"
+keywords:
+  - academic publishing
+  - edited volume
+  - peer review
+  - double-blind review
+  - Google Apps Script
+  - open-source scholarly infrastructure
