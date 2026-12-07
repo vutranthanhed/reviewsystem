@@ -478,3 +478,55 @@ textarea { min-height: 96px; resize: vertical; }
 .mt-1 { margin-top: 0.75rem; }
 .mb-1 { margin-bottom: 0.75rem; }
 .hidden { display: none !important; }
+
+
+/* Instant Click Feedback, Spinners & Optimistic Sync States */
+@keyframes levms-spin {
+  to { transform: rotate(360deg); }
+}
+
+@keyframes levms-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.55; }
+}
+
+.btn {
+  user-select: none;
+  transition: transform 0.06s ease, background-color 0.14s ease, border-color 0.14s ease, opacity 0.14s ease;
+}
+
+.btn:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+.btn.is-busy {
+  opacity: 0.85 !important;
+  cursor: wait !important;
+  pointer-events: none;
+}
+
+.inline-spinner {
+  display: inline-block;
+  width: 13px;
+  height: 13px;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: levms-spin 0.65s linear infinite;
+  vertical-align: -2px;
+  margin-right: 0.35rem;
+}
+
+.sync-indicator {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--blue-700);
+  background: var(--blue-50);
+  border: 1px solid var(--blue-100);
+  padding: 0.18rem 0.6rem;
+  border-radius: 999px;
+  animation: levms-pulse 1.2s ease-in-out infinite;
+}
