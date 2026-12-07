@@ -1,6 +1,7 @@
 /**
- * LEVMS v2.4.3 — Main Frontend Application Controller (Model A Self-Hosted Edition)
- * Includes One-Click Author Submission Workspace (?authorToken=...) & dd/MM/yyyy Date Support
+ * LEVMS v2.4.4 — Main Frontend Application Controller (Model A Self-Hosted Edition)
+ * Includes: Full-Width HTML Emails, dd/MM/yyyy Dates, One-Click Author Submission,
+ * Direct Chapter Invitations, CC Email Support & Author/Reviewer Invitation Withdrawals
  */
 (function () {
   if (window.LEVMS_PREFLIGHT_BLOCKED) return;
@@ -93,6 +94,72 @@
     return "";
   }
 
+  function extractEmailsJs(raw) {
+    const str = String(raw || "");
+    const matches = str.match(/[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}/g) || [];
+    const out = [];
+    matches.forEach(function (m) {
+      const clean = m.trim().toLowerCase();
+      if (clean && out.indexOf(clean) === -1) out.push(clean);
+    });
+    return out;
+  }
+
+  function getBookByCode(bookCode) {
+    const code = String(bookCode || "").toUpperCase();
+    return (state.books || []).find(function (b) { return String(b.bookCode).toUpperCase() === code; }) || null;
+  }
+
+  function resolvePreviewCcList(prefix, primaryTo, bookCode, coAuthorsRaw, allowCoAuthors) {
+    const primary = String(primaryTo || "").trim().toLowerCase();
+    const rawEl = document.getElementById(prefix + "CcEmails");
+    const coAuthChk = allowCoAuthors ? document.getElementById(prefix + "CcCoAuthors") : null;
+    const teamChk = document.getElementById(prefix + "CcBookTeam");
+    const pool = [];
+    if (rawEl && rawEl.value) {
+      extractEmailsJs(rawEl.value).forEach(function (e) { pool.push(e); });
+    }
+    if (coAuthChk && coAuthChk.checked && coAuthorsRaw) {
+      extractEmailsJs(coAuthorsRaw).forEach(function (e) { pool.push(e); });
+    }
+    if (teamChk && teamChk.checked) {
+      const bk = getBookByCode(bookCode);
+      if (bk) {
+        (bk.leadEditorEmails || []).forEach(function (e) { pool.push(String(e).trim().toLowerCase()); });
+        (bk.coEditorEmails || []).forEach(function (e) { pool.push(String(e).trim().toLowerCase()); });
+      }
+    }
+    return pool.filter(function (e, idx) {
+      return e && e !== primary && pool.indexOf(e) === idx;
+    });
+  }
+
+  function renderCcControlsHtml(prefix, allowCoAuthors, hasCoAuthorEmails) {
+    return [
+      '<div class="field" style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;padding:0.6rem 0.75rem;margin-bottom:0.75rem;">',
+      '  <label style="margin-bottom:0.3rem;"><strong>CC / Copy Additional Recipients (Optional)</strong></label>',
+      '  <input type="text" id="' + prefix + 'CcEmails" placeholder="colleague1@uni.edu, coeditor@uni.edu (comma or semicolon separated)">',
+      '  <div class="flex-row" style="margin-top:0.45rem;gap:1rem;font-size:0.82rem;">',
+      allowCoAuthors
+        ? '    <label style="display:inline-flex;align-items:center;gap:0.35rem;cursor:pointer;margin:0;"><input type="checkbox" id="' + prefix + 'CcCoAuthors"' + (hasCoAuthorEmails ? ' checked' : '') + '> Auto-CC listed Co-Author email(s)</label>'
+        : '',
+      '    <label style="display:inline-flex;align-items:center;gap:0.35rem;cursor:pointer;margin:0;"><input type="checkbox" id="' + prefix + 'CcBookTeam"> Auto-CC Volume Editors (Lead &amp; Co-Editors)</label>',
+      '  </div>',
+      '</div>'
+    ].join("");
+  }
+
+  function collectCcPayload(prefix, allowCoAuthors) {
+    const rawEl = document.getElementById(prefix + "CcEmails");
+    const coEl = allowCoAuthors ? document.getElementById(prefix + "CcCoAuthors") : null;
+    const teamEl = document.getElementById(prefix + "CcBookTeam");
+    return {
+      ccEmails: rawEl ? rawEl.value.trim() : "",
+      ccCoAuthors: Boolean(coEl && coEl.checked),
+      ccBookTeam: Boolean(teamEl && teamEl.checked)
+    };
+  }
+
   function statusBadge(st) {
     const raw = String(st || "PENDING").toUpperCase();
     const label = raw.replace(/_/g, " ");
@@ -100,7 +167,7 @@
     if (/INVITED|ACCEPTED|COMPLETED/.test(raw)) cls += " badge-green";
     else if (/SUBMITTED|TRIAGE|REVIEW/.test(raw)) cls += " badge-blue";
     else if (/REVISION|AWAITING|PENDING/.test(raw)) cls += " badge-amber";
-    else if (/REJECT|DECLINED|COI/.test(raw)) cls += " badge-red";
+    else if (/REJECT|DECLINED|COI|WITHDRAWN/.test(raw)) cls += " badge-red";
     return '<span class="' + cls + '">' + esc(label) + '</span>';
   }
 
@@ -607,7 +674,7 @@
   // ---- 3. ABSTRACTS, EXCEL IMPORTER & TWO-TIER SCREENING ----
   function renderAbstractsView(container) {
     const importBtnHtml = isAdminOrLead()
-      ? '<button class="btn" id="openExcelImportBtn">Import Excel (.xlsx) Abstracts</button>'
+      ? '<button class="btn btn-primary" id="openDirectInviteFromAbsBtn">+ Direct Invite Chapter</button> <button class="btn" id="openExcelImportBtn">Import Excel (.xlsx) Abstracts</button>'
       : '';
 
     const q = (state.absSearch || "").toLowerCase().trim();
@@ -656,6 +723,7 @@
       '          <option value="ABSTRACT_SUBMITTED"' + (stFilter === "ABSTRACT_SUBMITTED" ? " selected" : "") + '>Submitted</option>',
       '          <option value="UNDER_TRIAGE"' + (stFilter === "UNDER_TRIAGE" ? " selected" : "") + '>Under Triage</option>',
       '          <option value="INVITED_FULL_CHAPTER"' + (stFilter === "INVITED_FULL_CHAPTER" ? " selected" : "") + '>Invited Full Chapter</option>',
+      '          <option value="INVITATION_WITHDRAWN"' + (stFilter === "INVITATION_WITHDRAWN" ? " selected" : "") + '>Invitation Withdrawn</option>',
       '          <option value="ABSTRACT_REJECTED"' + (stFilter === "ABSTRACT_REJECTED" ? " selected" : "") + '>Rejected</option>',
       '        </select>',
       '      </div>',
@@ -672,6 +740,8 @@
 
     const impBtn = document.getElementById("openExcelImportBtn");
     if (impBtn) impBtn.onclick = openExcelImporterModal;
+    const dirAbsBtn = document.getElementById("openDirectInviteFromAbsBtn");
+    if (dirAbsBtn) dirAbsBtn.onclick = openDirectInviteModal;
 
     document.getElementById("absSearchInput").oninput = function (e) {
       state.absSearch = e.target.value;
@@ -799,6 +869,8 @@
         '</div>'
       ].join("");
 
+      const hasCoAuthorMail = extractEmailsJs(a.coAuthors).length > 0;
+      const canWithdrawAbsInvite = (a.myBookRole === "LEAD_EDITOR" && a.status === "INVITED_FULL_CHAPTER");
       const leadDecisionForm = a.myBookRole === "LEAD_EDITOR"
         ? [
             '<div class="subcard" style="border-width:2px;">',
@@ -813,11 +885,17 @@
             '  <div class="field"><label>Editorial Comments / Framing Guidance (Injected into {{EDITOR_COMMENTS}})</label>',
             '    <textarea id="leadDecComment" placeholder="Synthesize feedback or framing guidance for the author...">' + esc(a.leadComment) + '</textarea>',
             '  </div>',
+            renderCcControlsHtml("leadAbs", true, hasCoAuthorMail),
             '  <div class="callout" id="liveEmailPreviewBox" style="white-space:pre-wrap;font-family:var(--font-mono);font-size:0.78rem;"></div>',
             '  <label style="display:flex;gap:0.5rem;align-items:center;margin-bottom:0.75rem;">',
             '    <input type="checkbox" id="leadSendEmailChk" checked> <span>Dispatch official decision email automatically via Gmail (uses book Sender Name)</span>',
             '  </label>',
-            '  <button type="button" class="btn btn-primary" id="saveLeadDecBtn">Record Final Decision</button>',
+            '  <div class="flex-row" style="justify-content:space-between;">',
+            '    <button type="button" class="btn btn-primary" id="saveLeadDecBtn">Record Final Decision</button>',
+            canWithdrawAbsInvite
+              ? '    <button type="button" class="btn" id="withdrawAbsInviteBtn" style="border-color:#b91c1c;color:#b91c1c;">Withdraw Chapter Invitation...</button>'
+              : '',
+            '  </div>',
             '</div>'
           ].join("")
         : '<p class="muted"><em>Note: As Co-Editor, your screening recommendation above will be visible to the Lead Editor for final decision.</em></p>';
@@ -873,35 +951,57 @@
         const linkPreview = dec === "REJECTED"
           ? baseUrl
           : (baseUrl + "?authorToken=<one-click-author-token>");
+        const ccList = resolvePreviewCcList("leadAbs", a.correspondingEmail, a.bookCode, a.coAuthors, true);
         previewBox.textContent =
           "LIVE EMAIL PREVIEW (" + dec + "):\n" +
           "To: " + a.correspondingName + " <" + a.correspondingEmail + ">\n" +
+          (ccList.length ? "CC: " + ccList.join(", ") + "\n" : "CC: (None)\n") +
           "Chapter: " + a.chapterTitle + " (" + a.submissionId + ")\n" +
           "Inserted {{EDITOR_COMMENTS}}:\n" + comments + "\n" +
           "Inserted {{ACTION_URL}} (One-Click Submission): " + linkPreview;
       };
       leadSelect.onchange = updatePreview;
       leadCommentEl.oninput = updatePreview;
+      ["leadAbsCcEmails", "leadAbsCcCoAuthors", "leadAbsCcBookTeam"].forEach(function (cid) {
+        const el = document.getElementById(cid);
+        if (el) { el.oninput = updatePreview; el.onchange = updatePreview; }
+      });
       updatePreview();
 
       document.getElementById("saveLeadDecBtn").onclick = function (e) {
         withBtnBusy(e.currentTarget, "Saving & sending...", async function () {
         try {
-          const res = await window.LEVMS_API.call("submitLeadAbstractDecision", {
+          const ccData = collectCcPayload("leadAbs", true);
+          const res = await window.LEVMS_API.call("submitLeadAbstractDecision", Object.assign({
             abstractId: a.abstractId,
             decision: leadSelect.value,
             leadComment: leadCommentEl.value,
             sendEmail: document.getElementById("leadSendEmailChk").checked
-          });
+          }, ccData));
           closeModal();
-          await loadTabContent("abstracts");
+          await Promise.all([loadTabContent("abstracts"), loadTabContent("manuscripts")]);
           renderAll();
-          toast("Decision saved (" + res.status + ")." + (res.emailWarning ? " Note: " + res.emailWarning : ""));
+          toast("Decision saved (" + res.status + ")." + (res.ccSent ? " CC: " + res.ccSent + "." : "") + (res.emailWarning ? " Note: " + res.emailWarning : ""));
         } catch (err) {
           toast(err.message, 6000);
         }
         });
       };
+
+      const withdrawAbsBtn = document.getElementById("withdrawAbsInviteBtn");
+      if (withdrawAbsBtn) {
+        withdrawAbsBtn.onclick = function () {
+          openWithdrawChapterModal({
+            abstractId: a.abstractId,
+            manuscriptId: "",
+            bookCode: a.bookCode,
+            submissionId: a.submissionId,
+            chapterTitle: a.chapterTitle,
+            correspondingEmail: a.correspondingEmail,
+            coAuthors: a.coAuthors || ""
+          });
+        };
+      }
     }
   }
 
@@ -934,9 +1034,13 @@
           ].join("");
         }).join("");
 
+    const directInvBtnHtml = isAdminOrLead()
+      ? '<button class="btn btn-primary" id="openDirectInviteBtn">+ Direct Invite Chapter</button>'
+      : '';
+
     container.innerHTML = [
       '<div class="panel">',
-      '  <div class="panel-header"><h2 class="panel-title">Invited Full Chapters &amp; Double-Blind Peer Review</h2></div>',
+      '  <div class="panel-header"><h2 class="panel-title">Invited Full Chapters &amp; Double-Blind Peer Review</h2><div class="flex-row">' + directInvBtnHtml + '</div></div>',
       '  <div class="panel-body">',
       '    <div class="filter-bar">',
       '      <input type="search" id="msSearchInput" placeholder="Search chapter ID, title, or author..." value="' + esc(state.msSearch || "") + '">',
@@ -960,11 +1064,182 @@
       inp.setSelectionRange(inp.value.length, inp.value.length);
     };
 
+    const dirBtn = document.getElementById("openDirectInviteBtn");
+    if (dirBtn) dirBtn.onclick = openDirectInviteModal;
+
     Array.from(container.querySelectorAll("[data-ms-idx]")).forEach(function (btn) {
       btn.onclick = function () {
         openManuscriptModal(state.manuscripts[Number(btn.getAttribute("data-ms-idx"))]);
       };
     });
+  }
+
+  function openDirectInviteModal() {
+    const leadBooks = (state.books || []).filter(function (b) { return b.myBookRole === "LEAD_EDITOR"; });
+    if (!leadBooks.length) {
+      toast("Only a Lead Editor or Admin of an active volume can send direct chapter invitations. Create a volume under 'Books & Co-Editors' first.");
+      return;
+    }
+    const bookOpts = leadBooks.map(function (b) {
+      const sel = b.bookCode === state.selectedBookCode ? " selected" : "";
+      return '<option value="' + esc(b.bookCode) + '"' + sel + '>' + esc(b.bookCode + " — " + b.title) + '</option>';
+    }).join("");
+
+    const defaultBook = leadBooks.find(function (b) { return b.bookCode === state.selectedBookCode; }) || leadBooks[0];
+
+    openModal("Direct Full-Chapter Invitation (Bypass Abstract Screening)", [
+      '<div class="callout">',
+      '  <strong>Direct Commissioned Contribution:</strong> Creates an invited chapter record and <code>AWAITING_MANUSCRIPT</code> upload slot immediately, and dispatches a one-click submission link (<code>?authorToken=...</code>) to the author (plus any CC recipients).',
+      '</div>',
+      '<form id="directInviteForm">',
+      '  <div class="form-grid">',
+      '    <div class="field"><label>Target Edited Volume *</label><select id="dirBookCode" required>' + bookOpts + '</select></div>',
+      '    <div class="field"><label>Custom Chapter ID (Optional — e.g., LTI2027-Ch03)</label><input type="text" id="dirCustomSubId" placeholder="Leave blank for auto SUB-001"></div>',
+      '    <div class="field"><label>Corresponding Author Full Name *</label><input type="text" id="dirName" required placeholder="Dr. Ngo Duc Huy"></div>',
+      '    <div class="field"><label>Corresponding Author Email *</label><input type="email" id="dirEmail" required placeholder="author@university.edu"></div>',
+      '    <div class="field"><label>Affiliation</label><input type="text" id="dirAffil" placeholder="University / Institution"></div>',
+      '    <div class="field"><label>Full Chapter Deadline</label><input type="date" id="dirDeadline" value="' + esc(toIsoDateForInput(defaultBook.manuscriptDeadline)) + '"></div>',
+      '  </div>',
+      '  <div class="field"><label>Co-Authors (Optional — include emails if you wish to auto-CC them)</label><input type="text" id="dirCoAuthors" placeholder="Dr. B. Tran (b.tran@uni.edu); ..."></div>',
+      '  <div class="field"><label>Invited Chapter Title *</label><input type="text" id="dirTitle" required placeholder="Working or commissioned chapter title"></div>',
+      '  <div class="field"><label>Brief Topic Summary / Abstract Note (Optional — stored for reviewer context)</label><textarea id="dirAbstract" rows="3" placeholder="Optional chapter scope summary (visible to peer reviewers once manuscript is assigned)..."></textarea></div>',
+      '  <div class="field"><label>Editorial Framing Guidance / Personal Invitation Note (Injected into {{EDITOR_COMMENTS}})</label><textarea id="dirComments" rows="3" placeholder="Optional invitation note or framing suggestions..."></textarea></div>',
+      renderCcControlsHtml("dirInv", true, false),
+      '  <label style="display:flex;gap:0.5rem;align-items:center;margin-bottom:0.85rem;">',
+      '    <input type="checkbox" id="dirSendEmailChk" checked> <span>Send official invitation email with One-Click Upload Link immediately</span>',
+      '  </label>',
+      '  <button type="submit" class="btn btn-primary">Create Slot &amp; Send Direct Invitation</button>',
+      '</form>'
+    ].join(""));
+
+    document.getElementById("dirBookCode").onchange = function (e) {
+      const bk = getBookByCode(e.target.value);
+      if (bk && bk.manuscriptDeadline) {
+        document.getElementById("dirDeadline").value = toIsoDateForInput(bk.manuscriptDeadline);
+      }
+    };
+
+    document.getElementById("directInviteForm").onsubmit = function (e) {
+      e.preventDefault();
+      const submitBtn = e.target.querySelector('button[type="submit"]');
+      withBtnBusy(submitBtn, "Inviting author...", async function () {
+        try {
+          const targetBook = document.getElementById("dirBookCode").value;
+          const ccData = collectCcPayload("dirInv", true);
+          const res = await window.LEVMS_API.call("directInviteChapter", Object.assign({
+            bookCode: targetBook,
+            customSubmissionId: document.getElementById("dirCustomSubId").value.trim(),
+            correspondingName: document.getElementById("dirName").value.trim(),
+            correspondingEmail: document.getElementById("dirEmail").value.trim(),
+            affiliation: document.getElementById("dirAffil").value.trim(),
+            deadlineDate: document.getElementById("dirDeadline").value,
+            coAuthors: document.getElementById("dirCoAuthors").value.trim(),
+            chapterTitle: document.getElementById("dirTitle").value.trim(),
+            abstractText: document.getElementById("dirAbstract").value.trim(),
+            editorComments: document.getElementById("dirComments").value.trim(),
+            sendEmail: document.getElementById("dirSendEmailChk").checked
+          }, ccData));
+          state.selectedBookCode = targetBook;
+          state.activeTab = "manuscripts";
+          closeModal();
+          await Promise.all([loadTabContent("manuscripts"), loadTabContent("abstracts")]);
+          renderAll();
+          toast("Direct invitation created (" + res.submissionId + ")!" + (res.ccSent ? " CC: " + res.ccSent + "." : "") + (res.emailWarning ? " (" + res.emailWarning + ")" : ""), 7000);
+        } catch (err) {
+          toast(err.message, 6500);
+        }
+      });
+    };
+  }
+
+  function openWithdrawChapterModal(target) {
+    const hasCoMail = extractEmailsJs(target.coAuthors).length > 0;
+    openModal("Withdraw Chapter Invitation — " + esc(target.submissionId), [
+      '<div class="coi-banner" style="margin-bottom:0.85rem;">',
+      '  <strong>Confirm Chapter Invitation Withdrawal:</strong> This immediately revokes the author's one-click upload link (and any pending reviewer links) and marks <strong>' + esc(target.submissionId + " — " + target.chapterTitle) + '</strong> as <code>INVITATION WITHDRAWN</code>.',
+      '</div>',
+      '<form id="withdrawChapterForm">',
+      '  <div class="field"><label>Editorial Reason / Courtesy Note to Author ({{EDITOR_COMMENTS}})</label>',
+      '    <textarea id="wdChapReason" rows="3" placeholder="Explain briefly why the invitation or slot is being closed (e.g., passed volume deadline, author withdrawal request, scope change)..."></textarea>',
+      '  </div>',
+      renderCcControlsHtml("wdChap", true, hasCoMail),
+      '  <label style="display:flex;gap:0.5rem;align-items:center;margin-bottom:0.85rem;">',
+      '    <input type="checkbox" id="wdChapSendEmail" checked> <span>Send courtesy withdrawal notification email to ' + esc(target.correspondingEmail) + '</span>',
+      '  </label>',
+      '  <div class="flex-row">',
+      '    <button type="submit" class="btn btn-primary" style="background:#b91c1c;border-color:#b91c1c;">Confirm &amp; Withdraw Chapter Invitation</button>',
+      '    <button type="button" class="btn" id="wdChapCancelBtn">Cancel</button>',
+      '  </div>',
+      '</form>'
+    ].join(""));
+
+    document.getElementById("wdChapCancelBtn").onclick = closeModal;
+    document.getElementById("withdrawChapterForm").onsubmit = function (e) {
+      e.preventDefault();
+      const btn = e.target.querySelector('button[type="submit"]');
+      withBtnBusy(btn, "Withdrawing...", async function () {
+        try {
+          const ccData = collectCcPayload("wdChap", true);
+          const res = await window.LEVMS_API.call("withdrawChapterInvitation", Object.assign({
+            manuscriptId: target.manuscriptId || "",
+            abstractId: target.abstractId || "",
+            reason: document.getElementById("wdChapReason").value.trim(),
+            sendEmail: document.getElementById("wdChapSendEmail").checked
+          }, ccData));
+          closeModal();
+          await Promise.all([loadTabContent("manuscripts"), loadTabContent("abstracts")]);
+          renderAll();
+          toast("Chapter invitation withdrawn (" + target.submissionId + ")." + (res.emailWarning ? " (" + res.emailWarning + ")" : ""), 6500);
+        } catch (err) {
+          toast(err.message, 6500);
+        }
+      });
+    };
+  }
+
+  function openWithdrawReviewerModal(msObj, revObj) {
+    openModal("Withdraw Peer Reviewer Invitation — " + esc(revObj.reviewerName), [
+      '<div class="callout">',
+      '  <strong>Revoke Reviewer Access:</strong> Immediately deactivates <strong>' + esc(revObj.reviewerName) + '</strong>'s (<code>' + esc(revObj.reviewerEmail) + '</code>) one-click review link for <strong>' + esc(msObj.submissionId) + '</strong> and marks the assignment <code>WITHDRAWN</code>.',
+      '</div>',
+      '<form id="withdrawReviewerForm">',
+      '  <div class="field"><label>Optional Courtesy Note to Reviewer ({{EDITOR_COMMENTS}})</label>',
+      '    <textarea id="wdRevReason" rows="3">We have reached the required number of completed reviews for this round, so you no longer need to complete this review. Thank you sincerely for your willingness to help.</textarea>',
+      '  </div>',
+      renderCcControlsHtml("wdRev", false, false),
+      '  <label style="display:flex;gap:0.5rem;align-items:center;margin-bottom:0.85rem;">',
+      '    <input type="checkbox" id="wdRevSendEmail" checked> <span>Send courtesy notification email to reviewer (' + esc(revObj.reviewerEmail) + ')</span>',
+      '  </label>',
+      '  <div class="flex-row">',
+      '    <button type="submit" class="btn btn-primary" style="background:#b91c1c;border-color:#b91c1c;">Withdraw Reviewer Invitation</button>',
+      '    <button type="button" class="btn" id="wdRevCancelBtn">Back to Chapter</button>',
+      '  </div>',
+      '</form>'
+    ].join(""));
+
+    document.getElementById("wdRevCancelBtn").onclick = function () { openManuscriptModal(msObj); };
+    document.getElementById("withdrawReviewerForm").onsubmit = function (e) {
+      e.preventDefault();
+      const btn = e.target.querySelector('button[type="submit"]');
+      withBtnBusy(btn, "Withdrawing...", async function () {
+        try {
+          const ccData = collectCcPayload("wdRev", false);
+          const res = await window.LEVMS_API.call("withdrawReviewerInvite", Object.assign({
+            reviewId: revObj.reviewId,
+            reason: document.getElementById("wdRevReason").value.trim(),
+            sendEmail: document.getElementById("wdRevSendEmail").checked
+          }, ccData));
+          await loadTabContent("manuscripts");
+          renderAll();
+          const refreshed = state.manuscripts.find(function (x) { return x.manuscriptId === msObj.manuscriptId; });
+          if (refreshed) openManuscriptModal(refreshed);
+          else closeModal();
+          toast("Withdrew reviewer invitation for " + revObj.reviewerName + "." + (res.emailWarning ? " (" + res.emailWarning + ")" : ""));
+        } catch (err) {
+          toast(err.message, 6500);
+        }
+      });
+    };
   }
 
   function openManuscriptModal(m) {
@@ -990,7 +1265,7 @@
       return f.category === "ANONYMOUS_MANUSCRIPT" && Number(f.round) === Number(m.currentRound);
     });
 
-    const uploadCard = isAuthor
+    const uploadCard = (isAuthor && m.status !== "INVITATION_WITHDRAWN")
       ? [
           '<div class="subcard">',
           '  <strong>Upload Submission Files (Round ' + esc(m.currentRound) + ')</strong>',
@@ -1034,17 +1309,25 @@
       const revRows = (m.reviews || []).length === 0
         ? '<p class="muted">No peer reviewers invited yet.</p>'
         : '<div class="table-wrap mb-1"><table class="data-table"><thead><tr><th>Reviewer</th><th>Status &amp; Shared Files</th><th>Recommendation</th><th>Comments (Author / Confidential)</th></tr></thead><tbody>' +
-          m.reviews.map(function (r) {
+          m.reviews.map(function (r, rIdx) {
+            const isRevActive = (r.status !== "WITHDRAWN" && r.status !== "DECLINED_INVITE");
+            const canWithdrawRev = (r.status !== "COMPLETED" && r.status !== "WITHDRAWN");
             const sharedIds = r.sharedFileIds || [];
-            const fileToggles = reviewableFiles.length === 0
-              ? '<span class="muted">No reviewable files uploaded</span>'
-              : reviewableFiles.map(function (f) {
-                  const chk = sharedIds.indexOf(f.fileId) !== -1 ? " checked" : "";
-                  return '<label style="display:block;font-size:0.79rem;margin-top:0.2rem;"><input type="checkbox" data-rev-share="' + esc(r.reviewId) + '" value="' + esc(f.fileId) + '"' + chk + '> ' + esc(f.categoryLabel) + ' (' + esc(f.versionLabel) + ')</label>';
-                }).join("") +
-                '<button type="button" class="btn btn-sm mt-1" data-save-rev-files="' + esc(r.reviewId) + '">Update Shared Files</button>';
+            const fileToggles = !isRevActive
+              ? '<span class="muted">Access closed</span>'
+              : (reviewableFiles.length === 0
+                  ? '<span class="muted">No reviewable files uploaded</span>'
+                  : reviewableFiles.map(function (f) {
+                      const chk = sharedIds.indexOf(f.fileId) !== -1 ? " checked" : "";
+                      return '<label style="display:block;font-size:0.79rem;margin-top:0.2rem;"><input type="checkbox" data-rev-share="' + esc(r.reviewId) + '" value="' + esc(f.fileId) + '"' + chk + '> ' + esc(f.categoryLabel) + ' (' + esc(f.versionLabel) + ')</label>';
+                    }).join("") +
+                    '<button type="button" class="btn btn-sm mt-1" data-save-rev-files="' + esc(r.reviewId) + '">Update Shared Files</button>');
 
-            return '<tr><td><strong>' + esc(r.reviewerName) + '</strong><br><span class="mono muted">' + esc(r.reviewerEmail) + '</span></td>' +
+            const withdrawBtnHtml = canWithdrawRev
+              ? '<div class="mt-1"><button type="button" class="btn btn-sm" style="border-color:#b91c1c;color:#b91c1c;" data-withdraw-rev-idx="' + rIdx + '">Withdraw Invite</button></div>'
+              : '';
+
+            return '<tr><td><strong>' + esc(r.reviewerName) + '</strong><br><span class="mono muted">' + esc(r.reviewerEmail) + '</span>' + (r.dueDate ? '<br><span class="muted">Due: ' + esc(r.dueDate) + '</span>' : '') + withdrawBtnHtml + '</td>' +
               '<td>R' + esc(r.round) + ' &middot; ' + statusBadge(r.status) + '<div class="mt-1">' + fileToggles + '</div></td>' +
               '<td>' + (r.recommendation ? statusBadge(r.recommendation) : "—") + '</td>' +
               '<td><strong>To Author:</strong> ' + esc(r.commentsToAuthor || "—") + '<br><strong>Confidential:</strong> ' + esc(r.confidentialComments || "—") + '</td></tr>';
@@ -1061,6 +1344,8 @@
             return '<label class="share-check-row" style="cursor:pointer;"><span><input type="checkbox" class="inv-share-chk" value="' + esc(f.fileId) + '"' + defChk + '> <strong>' + esc(f.categoryLabel) + '</strong> (<code>' + esc(f.fileName) + '</code>)</span><span class="badge badge-blue">Double-Blind Safe</span></label>';
           }).join("") + '</div>';
 
+      const hasMsCoAuthorMail = extractEmailsJs(m.coAuthors).length > 0;
+
       const inviteForm = [
         '<div class="subcard">',
         '  <strong>Invite Double-Blind Peer Reviewer (Selective File Access + One-Click Link)</strong>',
@@ -1071,6 +1356,7 @@
         '  </div>',
         checklistHtml,
         '  <div class="field"><label>Optional Personal Note ({{EDITOR_COMMENTS}})</label><input type="text" id="invRevNote" placeholder="Optional note included in invitation email..."></div>',
+        renderCcControlsHtml("invRev", false, false),
         '  <button class="btn btn-primary" id="sendRevInviteBtn">Create One-Click Link &amp; Invite Reviewer</button>',
         '  <div id="generatedLinkBox" class="mt-1 mono"></div>',
         '</div>'
@@ -1091,18 +1377,31 @@
             '    <div class="field"><label>Revision / Production Deadline</label><input type="date" id="msNextDeadline" value="' + esc(toIsoDateForInput(m.deadlineDate)) + '"></div>',
             '  </div>',
             '  <div class="field"><label>Editorial Decision Letter / Synthesis ({{EDITOR_COMMENTS}})</label><textarea id="msEditorComments" placeholder="Summarize required revisions for the author..."></textarea></div>',
+            renderCcControlsHtml("msDec", true, hasMsCoAuthorMail),
+            '  <label style="display:flex;gap:0.5rem;align-items:center;margin-bottom:0.75rem;">',
+            '    <input type="checkbox" id="msDecSendEmailChk" checked> <span>Send decision email automatically to author (and any CC recipients)</span>',
+            '  </label>',
             '  <button class="btn btn-primary" id="saveMsDecisionBtn">Record Manuscript Decision &amp; Notify Author</button>',
             '</div>'
           ].join("")
         : "";
 
+      const canWithdrawChapter = (m.myBookRole === "LEAD_EDITOR" && m.status !== "INVITATION_WITHDRAWN" && m.status !== "ACCEPTED");
       const authorOneClickCard = [
         '<div class="subcard">',
         '  <div class="flex-row" style="justify-content:space-between;">',
-        '    <div><strong>One-Click Author Upload Link</strong><br><span class="muted">Direct upload workspace for ' + esc(m.correspondingEmail) + ' (no password or OTP required).</span></div>',
+        '    <div><strong>Author Invitation &amp; One-Click Upload Link</strong><br><span class="muted">' +
+             (m.status === "INVITATION_WITHDRAWN"
+               ? 'This chapter invitation has been withdrawn (author upload token revoked).'
+               : 'Direct upload workspace for ' + esc(m.correspondingEmail) + ' (no password or OTP required).') +
+             '</span></div>',
         '    <div class="flex-row">',
-        '      <button type="button" class="btn btn-sm" id="showAuthorLinkBtn">Show / Copy Link</button>',
-        '      <button type="button" class="btn btn-sm" id="rotateAuthorLinkBtn" title="Invalidate previous link and generate a new token">Rotate Token</button>',
+        m.status !== "INVITATION_WITHDRAWN"
+          ? '      <button type="button" class="btn btn-sm" id="showAuthorLinkBtn">Show / Copy Link</button> <button type="button" class="btn btn-sm" id="rotateAuthorLinkBtn" title="Invalidate previous link and generate a new token">Rotate Token</button>'
+          : '',
+        canWithdrawChapter
+          ? '      <button type="button" class="btn btn-sm" id="withdrawChapterBtn" style="border-color:#b91c1c;color:#b91c1c;">Withdraw Chapter Invitation...</button>'
+          : '',
         '    </div>',
         '  </div>',
         '  <div id="authorOneClickLinkBox" class="mt-1 mono"></div>',
@@ -1260,52 +1559,78 @@
       };
     });
 
-    // Invite new reviewer with selected files
+    // Withdraw chapter invitation button
+    const wdChapBtn = document.getElementById("withdrawChapterBtn");
+    if (wdChapBtn) {
+      wdChapBtn.onclick = function () {
+        openWithdrawChapterModal({
+          manuscriptId: m.manuscriptId,
+          abstractId: m.abstractId || "",
+          bookCode: m.bookCode,
+          submissionId: m.submissionId,
+          chapterTitle: m.chapterTitle,
+          correspondingEmail: m.correspondingEmail,
+          coAuthors: m.coAuthors || ""
+        });
+      };
+    }
+
+    // Withdraw individual reviewer invitation buttons
+    Array.from(document.querySelectorAll("[data-withdraw-rev-idx]")).forEach(function (btn) {
+      btn.onclick = function () {
+        const revObj = (m.reviews || [])[Number(btn.getAttribute("data-withdraw-rev-idx"))];
+        if (revObj) openWithdrawReviewerModal(m, revObj);
+      };
+    });
+
+    // Invite new reviewer with selected files + CC
     const invBtn = document.getElementById("sendRevInviteBtn");
     if (invBtn) {
-      invBtn.onclick = async function () {
-        const sharedFileIds = Array.from(document.querySelectorAll(".inv-share-chk:checked")).map(function (c) { return c.value; });
-        invBtn.disabled = true;
-        try {
-          const res = await window.LEVMS_API.call("inviteReviewer", {
-            manuscriptId: m.manuscriptId,
-            reviewerName: document.getElementById("invRevName").value,
-            reviewerEmail: document.getElementById("invRevEmail").value,
-            dueDate: document.getElementById("invRevDue").value,
-            personalNote: document.getElementById("invRevNote").value,
-            sharedFileIds: sharedFileIds
-          });
-          document.getElementById("generatedLinkBox").innerHTML =
-            '<strong>One-Click Reviewer Link Ready (' + sharedFileIds.length + ' file(s) shared):</strong><br><input type="text" readonly value="' + esc(res.oneClickUrl) + '" onclick="this.select()">';
-          await loadTabContent("manuscripts");
-          toast("Reviewer invited!" + (res.emailWarning ? " (" + res.emailWarning + ")" : ""));
-        } catch (err) {
-          toast(err.message, 6000);
-        } finally {
-          invBtn.disabled = false;
-        }
+      invBtn.onclick = function () {
+        withBtnBusy(invBtn, "Inviting reviewer...", async function () {
+          const sharedFileIds = Array.from(document.querySelectorAll(".inv-share-chk:checked")).map(function (c) { return c.value; });
+          const ccData = collectCcPayload("invRev", false);
+          try {
+            const res = await window.LEVMS_API.call("inviteReviewer", Object.assign({
+              manuscriptId: m.manuscriptId,
+              reviewerName: document.getElementById("invRevName").value,
+              reviewerEmail: document.getElementById("invRevEmail").value,
+              dueDate: document.getElementById("invRevDue").value,
+              personalNote: document.getElementById("invRevNote").value,
+              sharedFileIds: sharedFileIds
+            }, ccData));
+            document.getElementById("generatedLinkBox").innerHTML =
+              '<strong>One-Click Reviewer Link Ready (' + sharedFileIds.length + ' file(s) shared):</strong><br><input type="text" readonly value="' + esc(res.oneClickUrl) + '" onclick="this.select()">';
+            await loadTabContent("manuscripts");
+            toast("Reviewer invited!" + (res.ccSent ? " CC: " + res.ccSent + "." : "") + (res.emailWarning ? " (" + res.emailWarning + ")" : ""));
+          } catch (err) {
+            toast(err.message, 6000);
+          }
+        });
       };
     }
 
     const msDecBtn = document.getElementById("saveMsDecisionBtn");
     if (msDecBtn) {
-      msDecBtn.onclick = async function () {
-        msDecBtn.disabled = true;
-        try {
-          const res = await window.LEVMS_API.call("recordManuscriptDecision", {
-            manuscriptId: m.manuscriptId,
-            decision: document.getElementById("msDecSelect").value,
-            nextDeadline: document.getElementById("msNextDeadline").value,
-            editorComments: document.getElementById("msEditorComments").value
-          });
-          closeModal();
-          await loadTabContent("manuscripts");
-          renderAll();
-          toast("Manuscript decision recorded: " + res.status);
-        } catch (err) {
-          toast(err.message);
-          msDecBtn.disabled = false;
-        }
+      msDecBtn.onclick = function () {
+        withBtnBusy(msDecBtn, "Recording & sending...", async function () {
+          try {
+            const ccData = collectCcPayload("msDec", true);
+            const res = await window.LEVMS_API.call("recordManuscriptDecision", Object.assign({
+              manuscriptId: m.manuscriptId,
+              decision: document.getElementById("msDecSelect").value,
+              nextDeadline: document.getElementById("msNextDeadline").value,
+              editorComments: document.getElementById("msEditorComments").value,
+              sendEmail: document.getElementById("msDecSendEmailChk").checked
+            }, ccData));
+            closeModal();
+            await loadTabContent("manuscripts");
+            renderAll();
+            toast("Manuscript decision recorded: " + res.status + (res.ccSent ? " (CC: " + res.ccSent + ")" : ""));
+          } catch (err) {
+            toast(err.message);
+          }
+        });
       };
     }
   }
