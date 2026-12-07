@@ -1,5 +1,6 @@
 /**
- * LEVMS v2.3 — Main Frontend Application Controller (Model A Self-Hosted Edition)
+ * LEVMS v2.4.3 — Main Frontend Application Controller (Model A Self-Hosted Edition)
+ * Includes One-Click Author Submission Workspace (?authorToken=...) & dd/MM/yyyy Date Support
  */
 (function () {
   if (window.LEVMS_PREFLIGHT_BLOCKED) return;
@@ -28,7 +29,14 @@
     systemHealth: initialUser ? (cachedSnap.systemHealth || null) : null,
     excelPreview: null,
     reviewToken: new URLSearchParams(window.location.search).get("reviewToken") || "",
-    reviewerAssignment: null
+    reviewerAssignment: null,
+    authorToken: (function () {
+      const sp = new URLSearchParams(window.location.search);
+      if (sp.get("authorToken")) return sp.get("authorToken");
+      if (sp.get("target") === "author" && sp.get("token")) return sp.get("token");
+      return "";
+    })(),
+    authorWorkspaceData: null
   };
 
   function persistSnapshot() {
@@ -73,6 +81,16 @@
       .replace(/</g, "&lt;")
       .replace(/>/g, "&gt;")
       .replace(/"/g, "&quot;");
+  }
+
+  function toIsoDateForInput(val) {
+    const s = String(val || "").trim();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+    const dmy = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+    if (dmy) {
+      return dmy[3] + "-" + dmy[2].padStart(2, "0") + "-" + dmy[1].padStart(2, "0");
+    }
+    return "";
   }
 
   function statusBadge(st) {
@@ -120,6 +138,12 @@
     // One-Click Tokenized Reviewer Workspace Mode
     if (state.reviewToken) {
       await loadOneClickReviewerWorkspace();
+      return;
+    }
+
+    // One-Click Tokenized Author Submission Workspace Mode
+    if (state.authorToken) {
+      await loadOneClickAuthorWorkspace();
       return;
     }
 
@@ -845,13 +869,16 @@
       const updatePreview = function () {
         const dec = leadSelect.value;
         const comments = leadCommentEl.value.trim() || "(No additional comments entered)";
-        const actionUrl = (state.systemHealth && state.systemHealth.frontendUrl) || window.location.href.split("?")[0];
+        const baseUrl = ((state.systemHealth && state.systemHealth.frontendUrl) || window.location.href.split("?")[0]).replace(/\/?$/, "/");
+        const linkPreview = dec === "REJECTED"
+          ? baseUrl
+          : (baseUrl + "?authorToken=<one-click-author-token>");
         previewBox.textContent =
           "LIVE EMAIL PREVIEW (" + dec + "):\n" +
           "To: " + a.correspondingName + " <" + a.correspondingEmail + ">\n" +
           "Chapter: " + a.chapterTitle + " (" + a.submissionId + ")\n" +
           "Inserted {{EDITOR_COMMENTS}}:\n" + comments + "\n" +
-          "Portal Action Link: " + actionUrl;
+          "Inserted {{ACTION_URL}} (One-Click Submission): " + linkPreview;
       };
       leadSelect.onchange = updatePreview;
       leadCommentEl.oninput = updatePreview;
@@ -1061,7 +1088,7 @@
             '        <option value="REJECTED">REJECT MANUSCRIPT</option>',
             '      </select>',
             '    </div>',
-            '    <div class="field"><label>Revision / Production Deadline</label><input type="date" id="msNextDeadline" value="' + esc(m.deadlineDate || "") + '"></div>',
+            '    <div class="field"><label>Revision / Production Deadline</label><input type="date" id="msNextDeadline" value="' + esc(toIsoDateForInput(m.deadlineDate)) + '"></div>',
             '  </div>',
             '  <div class="field"><label>Editorial Decision Letter / Synthesis ({{EDITOR_COMMENTS}})</label><textarea id="msEditorComments" placeholder="Summarize required revisions for the author..."></textarea></div>',
             '  <button class="btn btn-primary" id="saveMsDecisionBtn">Record Manuscript Decision &amp; Notify Author</button>',
@@ -1069,19 +1096,69 @@
           ].join("")
         : "";
 
-      reviewAdminHtml = '<hr style="border:0;border-top:1px solid #e2e8f0;margin:1.2rem 0;"><h4>Peer Review &amp; Selective File Permissions</h4>' + revRows + inviteForm + decisionForm;
+      const authorOneClickCard = [
+        '<div class="subcard">',
+        '  <div class="flex-row" style="justify-content:space-between;">',
+        '    <div><strong>One-Click Author Upload Link</strong><br><span class="muted">Direct upload workspace for ' + esc(m.correspondingEmail) + ' (no password or OTP required).</span></div>',
+        '    <div class="flex-row">',
+        '      <button type="button" class="btn btn-sm" id="showAuthorLinkBtn">Show / Copy Link</button>',
+        '      <button type="button" class="btn btn-sm" id="rotateAuthorLinkBtn" title="Invalidate previous link and generate a new token">Rotate Token</button>',
+        '    </div>',
+        '  </div>',
+        '  <div id="authorOneClickLinkBox" class="mt-1 mono"></div>',
+        '</div>'
+      ].join("");
+
+      reviewAdminHtml = '<hr style="border:0;border-top:1px solid #e2e8f0;margin:1.2rem 0;">' + authorOneClickCard + '<h4>Peer Review &amp; Selective File Permissions</h4>' + revRows + inviteForm + decisionForm;
     } else if ((m.reviews || []).length > 0) {
       reviewAdminHtml = '<hr style="border:0;border-top:1px solid #e2e8f0;margin:1.2rem 0;"><h4>Anonymized Peer Reviewer Feedback</h4>' + m.reviews.map(function (r) {
         return '<div class="subcard"><strong>' + esc(r.reviewerName) + '</strong> ' + statusBadge(r.recommendation) + '<p style="white-space:pre-wrap;margin-bottom:0;">' + esc(r.commentsToAuthor) + '</p></div>';
       }).join("");
     }
 
+    const latestDecisionHtml = (isAuthor && m.decisionHistory && m.decisionHistory.length > 0)
+      ? '<div class="subcard"><strong>Editorial Decision Letters</strong>' +
+        m.decisionHistory.map(function (d) {
+          return '<div class="mt-1"><strong>Round ' + esc(d.round) + ':</strong> ' + statusBadge(d.decision) +
+            (d.editorComments ? '<p style="white-space:pre-wrap;margin:0.35rem 0 0 0;">' + esc(d.editorComments) + '</p>' : '') + '</div>';
+        }).join("") + '</div>'
+      : '';
+
     openModal(esc(m.submissionId + " — " + m.chapterTitle), [
-      '<div class="flex-row mb-1">' + statusBadge(m.status) + ' <span class="muted">Corresponding Author: ' + esc(m.correspondingEmail) + '</span></div>',
+      '<div class="flex-row mb-1">' + statusBadge(m.status) + ' <span class="muted">Corresponding Author: ' + esc(m.correspondingEmail) + (m.deadlineDate ? ' &middot; Due: ' + esc(m.deadlineDate) : '') + '</span></div>',
+      latestDecisionHtml,
       filesSectionHtml,
       uploadCard,
       reviewAdminHtml
     ].join(""));
+
+    // One-Click Author Link handlers for Editors
+    const showAuthLinkBtn = document.getElementById("showAuthorLinkBtn");
+    const rotateAuthLinkBtn = document.getElementById("rotateAuthorLinkBtn");
+    const fetchAuthorLink = function (btnEl, forceNew) {
+      withBtnBusy(btnEl, forceNew ? "Rotating..." : "Loading...", async function () {
+        try {
+          const res = await window.LEVMS_API.call("regenerateAuthorLink", {
+            manuscriptId: m.manuscriptId,
+            forceNew: Boolean(forceNew)
+          });
+          const boxEl = document.getElementById("authorOneClickLinkBox");
+          if (boxEl) {
+            boxEl.innerHTML = '<input type="text" readonly value="' + esc(res.authorUploadUrl) + '" onclick="this.select()">';
+          }
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(res.authorUploadUrl).catch(function () {});
+            toast(forceNew ? "New one-click author link generated and copied!" : "One-click author link copied to clipboard!");
+          } else {
+            toast("One-click author link ready.");
+          }
+        } catch (err) {
+          toast(err.message);
+        }
+      });
+    };
+    if (showAuthLinkBtn) showAuthLinkBtn.onclick = function () { fetchAuthorLink(showAuthLinkBtn, false); };
+    if (rotateAuthLinkBtn) rotateAuthLinkBtn.onclick = function () { fetchAuthorLink(rotateAuthLinkBtn, true); };
 
     // Individual file download handlers
     Array.from(document.querySelectorAll("[data-dl-fileid]")).forEach(function (btn) {
@@ -1345,7 +1422,7 @@
       '<div class="panel">',
       '  <div class="panel-header"><h2 class="panel-title">Customizable Email Templates</h2></div>',
       '  <div class="panel-body">',
-      '    <div class="callout">Supported placeholders: <code>{{AUTHOR_NAME}}</code>, <code>{{BOOK_TITLE}}</code>, <code>{{BOOK_CODE}}</code>, <code>{{SUBMISSION_ID}}</code>, <code>{{CHAPTER_TITLE}}</code>, <code>{{EDITOR_COMMENTS}}</code>, <code>{{DEADLINE}}</code>, <code>{{ACTION_URL}}</code>.</div>',
+      '    <div class="callout">Supported placeholders: <code>{{AUTHOR_NAME}}</code>, <code>{{BOOK_TITLE}}</code>, <code>{{BOOK_CODE}}</code>, <code>{{SUBMISSION_ID}}</code>, <code>{{CHAPTER_TITLE}}</code>, <code>{{EDITOR_COMMENTS}}</code>, <code>{{DEADLINE}}</code> (formatted <code>dd/mm/yyyy</code>), <code>{{ACTION_URL}}</code> (auto-inserts One-Click Author/Reviewer Link on invitations &amp; revisions), <code>{{PORTAL_URL}}</code>.</div>',
       '    <div class="field"><label>Select Template to Inspect / Edit</label><select id="tplSelect">' + opts + '</select></div>',
       '    <div class="field"><label>Book Override Code (Keep DEFAULT or enter specific BookCode like STEM27)</label><input type="text" id="tplBookCode"></div>',
       '    <div class="field"><label>Email Subject</label><input type="text" id="tplSubject"></div>',
@@ -1495,6 +1572,192 @@
       };
     } catch (err) {
       main.innerHTML = '<div class="panel"><div class="panel-header"><h2 class="panel-title">Reviewer Link Error</h2></div><div class="panel-body"><p>' + esc(err.message) + '</p></div></div>';
+    }
+  }
+
+  // ---- 8. ONE-CLICK TOKENIZED AUTHOR SUBMISSION WORKSPACE (?authorToken=...) ----
+  async function loadOneClickAuthorWorkspace() {
+    document.getElementById("subBar").classList.add("hidden");
+    const cleanPortalPath = window.location.origin + window.location.pathname;
+    const mastheadBox = document.getElementById("mastheadControls");
+    mastheadBox.innerHTML = '<a class="btn" href="' + esc(cleanPortalPath) + '">Portal Sign In (Check Status Later)</a>';
+
+    const main = document.getElementById("mainWorkspace");
+    main.innerHTML = '<div class="panel"><div class="panel-body"><span class="inline-spinner"></span> Loading your chapter submission workspace...</div></div>';
+
+    try {
+      const res = await window.LEVMS_API.call("getAuthorPortalByToken", { authorToken: state.authorToken });
+      const m = res.manuscript;
+      state.authorWorkspaceData = m;
+
+      const activeFiles = m.activeFiles || [];
+      const hasAnonAlready = activeFiles.some(function (f) {
+        return f.category === "ANONYMOUS_MANUSCRIPT" && Number(f.round) === Number(m.currentRound);
+      });
+
+      const filesSectionHtml = activeFiles.length === 0
+        ? '<div class="subcard"><span class="badge badge-amber">Awaiting Chapter File Upload (Round ' + esc(m.currentRound) + ')</span></div>'
+        : '<div class="subcard"><strong>Uploaded Files on Record (Round ' + esc(m.currentRound) + ')</strong><div class="file-list-grid mt-1">' +
+          activeFiles.map(function (f) {
+            const visBadge = f.confidential
+              ? '<span class="badge badge-lock">Confidential — Editors Only</span>'
+              : '<span class="badge badge-blue">Double-Blind Scrubbed (' + esc(f.versionLabel) + ')</span>';
+            return [
+              '<div class="file-card">',
+              '  <div><strong>' + esc(f.categoryLabel) + '</strong><br>' + visBadge + ' <span class="mono muted">' + esc(f.fileName) + '</span></div>',
+              '  <button type="button" class="btn btn-sm" data-auth-dl="' + esc(f.fileId) + '">Download</button>',
+              '</div>'
+            ].join("");
+          }).join("") + '</div></div>';
+
+      const framingNotesHtml = m.leadComment
+        ? '<div class="subcard"><strong>Initial Editorial Notes &amp; Framing Guidance</strong><p style="white-space:pre-wrap;margin:0.4rem 0 0 0;">' + esc(m.leadComment) + '</p></div>'
+        : '';
+
+      const decisionLettersHtml = (m.decisionHistory && m.decisionHistory.length > 0)
+        ? '<div class="subcard"><strong>Editorial Decision &amp; Revision Guidance</strong>' +
+          m.decisionHistory.map(function (d) {
+            return '<div class="mt-1" style="border-top:1px solid #e2e8f0;padding-top:0.55rem;"><strong>Round ' + esc(d.round) + ' Decision:</strong> ' + statusBadge(d.decision) +
+              (d.editorComments ? '<p style="white-space:pre-wrap;margin:0.35rem 0 0 0;">' + esc(d.editorComments) + '</p>' : '') + '</div>';
+          }).join("") + '</div>'
+        : '';
+
+      const reviewsHtml = (m.reviews && m.reviews.length > 0)
+        ? '<div class="subcard"><strong>Anonymized Peer Reviewer Reports</strong>' +
+          m.reviews.map(function (r) {
+            return '<div class="mt-1" style="border-top:1px solid #e2e8f0;padding-top:0.55rem;"><strong>' + esc(r.reviewerName) + ' (Round ' + esc(r.round) + ')</strong> ' + statusBadge(r.recommendation) +
+              '<p style="white-space:pre-wrap;margin:0.35rem 0 0 0;">' + esc(r.commentsToAuthor || "—") + '</p></div>';
+          }).join("") + '</div>'
+        : '';
+
+      main.innerHTML = [
+        '<div class="panel">',
+        '  <div class="panel-header">',
+        '    <h2 class="panel-title">Invited Full-Chapter Submission Workspace</h2>',
+        '    <span class="badge badge-green">One-Click Author Access</span>',
+        '  </div>',
+        '  <div class="panel-body">',
+        '    <div class="callout">',
+        '      <strong>Welcome, ' + esc(m.correspondingName) + '!</strong> Upload your chapter submission files directly below — no password or sign-in is required. ',
+        '      To monitor peer-review status later, you can either revisit this link or sign in at <a href="' + esc(cleanPortalPath) + '">' + esc(cleanPortalPath) + '</a> using <strong>' + esc(m.correspondingEmail) + '</strong>.',
+        '    </div>',
+        '    <div class="mb-1"><strong>Edited Volume:</strong> ' + esc(m.bookTitle) + ' (<code>' + esc(m.bookCode) + '</code>) &middot; <strong>Chapter ID:</strong> <span class="mono"><strong>' + esc(m.submissionId) + '</strong></span> (Round ' + esc(m.currentRound) + ')</div>',
+        '    <div class="mb-1"><strong>Chapter Title:</strong> ' + esc(m.chapterTitle) + ' &middot; <strong>Status:</strong> ' + statusBadge(m.status) + (m.deadlineDate ? ' &middot; <strong>Due Date:</strong> ' + esc(m.deadlineDate) : '') + '</div>',
+        framingNotesHtml,
+        decisionLettersHtml,
+        reviewsHtml,
+        filesSectionHtml,
+        '    <div class="subcard">',
+        '      <strong>Upload Chapter Submission Package (Round ' + esc(m.currentRound) + ')</strong>',
+        '      <p class="muted" style="margin:0.3rem 0 0.75rem 0;">Submit your <strong>Title Page</strong> and <strong>Anonymous Manuscript (.docx)</strong> as separate files. Author XML properties and tracked-change names in your Anonymous Manuscript are scrubbed automatically in your browser before upload.</p>',
+        '      <div class="upload-grid">',
+        '        <div class="upload-slot">',
+        '          <label><strong>1. Anonymous Manuscript (.docx) ' + (hasAnonAlready ? '(Replace)' : '*') + '</strong></label>',
+        '          <div class="muted mb-1">Sent directly to reviewers — ensure no author names appear in the text.</div>',
+        '          <input type="file" id="tokUpAnonDocx" accept=".docx">',
+        '        </div>',
+        '        <div class="upload-slot confidential">',
+        '          <label><strong>2. Title Page &amp; Author Details (.docx / .pdf)</strong></label>',
+        '          <div class="muted mb-1">Locked to Volume Editors only — never released to peer reviewers.</div>',
+        '          <input type="file" id="tokUpTitlePage" accept=".docx,.pdf">',
+        '        </div>',
+        '        <div class="upload-slot">',
+        '          <label><strong>3. Figures, Tables &amp; Appendices (Optional)</strong></label>',
+        '          <div class="muted mb-1">Optional supplementary files (.docx, .pdf, .xlsx, .png, .zip) — ensure anonymized.</div>',
+        '          <input type="file" id="tokUpFigures" accept=".docx,.pdf,.xlsx,.csv,.png,.jpg,.zip">',
+        '        </div>',
+        '        <div class="upload-slot">',
+        '          <label><strong>4. Anonymized Response to Reviewers (Round 2+)</strong></label>',
+        '          <div class="muted mb-1">For revised submissions (.docx / .pdf) — shared with reviewers.</div>',
+        '          <input type="file" id="tokUpResponse" accept=".docx,.pdf">',
+        '        </div>',
+        '      </div>',
+        '      <div class="field"><label><input type="checkbox" id="tokDeclBlind" checked> I confirm that the Anonymous Manuscript, Figures, and Response Letter contain no identifying author names or metadata in the document body.</label></div>',
+        '      <div class="field"><label><input type="checkbox" id="tokDeclEthics" checked> I confirm institutional ethics approval, conflict-of-interest disclosures, and third-party copyright permissions where applicable.</label></div>',
+        '      <div class="field"><label>Generative AI Tools Disclosure (Optional — or enter "None")</label><input type="text" id="tokDeclAi" value="' + esc((m.declarations && m.declarations.aiDisclosure) || "") + '" placeholder="None used, or specify AI language-editing/research tool usage..."></div>',
+        '      <button type="button" class="btn btn-primary" id="tokUploadPackageBtn">Scrub &amp; Submit Chapter Package</button>',
+        '    </div>',
+        '  </div>',
+        '</div>'
+      ].join("\n");
+
+      Array.from(main.querySelectorAll("[data-auth-dl]")).forEach(function (btn) {
+        btn.onclick = function () {
+          withBtnBusy(btn, "Downloading...", async function () {
+            try {
+              const dl = await window.LEVMS_API.call("downloadManuscriptProxy", {
+                authorToken: state.authorToken,
+                fileId: btn.getAttribute("data-auth-dl")
+              });
+              window.LEVMS_DOCX.triggerBase64Download(dl.fileBase64, dl.fileName, dl.mimeType);
+              toast("Downloaded " + dl.fileName);
+            } catch (err) {
+              toast(err.message);
+            }
+          });
+        };
+      });
+
+      const upBtn = document.getElementById("tokUploadPackageBtn");
+      upBtn.onclick = function () {
+        const slots = [
+          { id: "tokUpAnonDocx", category: "ANONYMOUS_MANUSCRIPT" },
+          { id: "tokUpTitlePage", category: "TITLE_PAGE" },
+          { id: "tokUpFigures", category: "FIGURES_TABLES" },
+          { id: "tokUpResponse", category: "RESPONSE_LETTER" }
+        ];
+        const picked = [];
+        slots.forEach(function (s) {
+          const el = document.getElementById(s.id);
+          if (el && el.files && el.files[0]) picked.push({ file: el.files[0], category: s.category });
+        });
+        if (picked.length === 0) {
+          toast("Please select at least one file to upload.");
+          return;
+        }
+        if (!hasAnonAlready && !picked.some(function (p) { return p.category === "ANONYMOUS_MANUSCRIPT"; })) {
+          toast("Please include your Anonymous Manuscript (.docx) in your initial upload for this round.");
+          return;
+        }
+        if (!document.getElementById("tokDeclBlind").checked || !document.getElementById("tokDeclEthics").checked) {
+          toast("Please confirm both double-blind and ethics declarations.");
+          return;
+        }
+
+        withBtnBusy(upBtn, "Scrubbing & Uploading...", async function () {
+          try {
+            const preparedFiles = [];
+            for (let i = 0; i < picked.length; i++) {
+              const item = await window.LEVMS_DOCX.prepareCategorizedFile(picked[i].file, picked[i].category);
+              preparedFiles.push(item);
+            }
+            const upRes = await window.LEVMS_API.call("submitManuscript", {
+              authorToken: state.authorToken,
+              files: preparedFiles,
+              declarations: {
+                doubleBlindConfirmed: true,
+                ethicsConfirmed: true,
+                aiDisclosure: document.getElementById("tokDeclAi").value
+              }
+            });
+            toast("Chapter package uploaded (" + (upRes.uploadedFiles ? upRes.uploadedFiles.length : preparedFiles.length) + " file(s))!", 7000);
+            await loadOneClickAuthorWorkspace();
+          } catch (err) {
+            toast(err.message, 6500);
+          }
+        });
+      };
+    } catch (err) {
+      main.innerHTML = [
+        '<div class="panel">',
+        '  <div class="panel-header"><h2 class="panel-title">Author Submission Link Notice</h2></div>',
+        '  <div class="panel-body">',
+        '    <p>' + esc(err.message) + '</p>',
+        '    <p class="muted">You can sign in directly with your corresponding author email address using a one-time verification code on the main portal:</p>',
+        '    <a class="btn btn-primary" href="' + esc(cleanPortalPath) + '">Open Main Editorial Portal</a>',
+        '  </div>',
+        '</div>'
+      ].join("\n");
     }
   }
 })();
