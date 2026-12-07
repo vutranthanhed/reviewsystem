@@ -5,20 +5,62 @@
   if (window.LEVMS_PREFLIGHT_BLOCKED) return;
 
   const cfg = window.LEVMS_CONFIG;
+  const SNAPSHOT_KEY = "levms_v24_ui_snapshot";
+  const cachedSnap = safeParse(localStorage.getItem(SNAPSHOT_KEY), {});
+  const initialUser = safeParse(localStorage.getItem(cfg.STORAGE_KEYS.USER_PROFILE), null);
+
   const state = {
-    user: safeParse(localStorage.getItem(cfg.STORAGE_KEYS.USER_PROFILE), null),
-    publicBooks: [],
-    books: [],
+    user: initialUser,
+    publicBooks: cachedSnap.publicBooks || [],
+    books: initialUser ? (cachedSnap.books || []) : [],
     selectedBookCode: localStorage.getItem(cfg.STORAGE_KEYS.SELECTED_BOOK) || "",
-    activeTab: "publicSubmit",
-    abstracts: [],
-    manuscripts: [],
-    templates: [],
-    systemHealth: null,
+    activeTab: initialUser ? "abstracts" : "publicSubmit",
+    abstracts: initialUser ? (cachedSnap.abstracts || []) : [],
+    manuscripts: initialUser ? (cachedSnap.manuscripts || []) : [],
+    templates: initialUser ? (cachedSnap.templates || []) : [],
+    loadedTabs: {
+      abstracts: Boolean(initialUser && cachedSnap.abstracts),
+      manuscripts: Boolean(initialUser && cachedSnap.manuscripts),
+      templates: Boolean(initialUser && cachedSnap.templates)
+    },
+    isSyncing: false,
+    syncSeq: 0,
+    systemHealth: initialUser ? (cachedSnap.systemHealth || null) : null,
     excelPreview: null,
     reviewToken: new URLSearchParams(window.location.search).get("reviewToken") || "",
     reviewerAssignment: null
   };
+
+  function persistSnapshot() {
+    try {
+      localStorage.setItem(SNAPSHOT_KEY, JSON.stringify({
+        publicBooks: state.publicBooks,
+        books: state.books,
+        abstracts: state.abstracts,
+        manuscripts: state.manuscripts,
+        templates: state.templates,
+        systemHealth: state.systemHealth
+      }));
+    } catch (e) {}
+  }
+
+  async function withBtnBusy(btnEl, busyLabel, asyncFn) {
+    if (!btnEl) return asyncFn();
+    if (btnEl.disabled || btnEl.classList.contains("is-busy")) return;
+    const origHtml = btnEl.innerHTML;
+    btnEl.disabled = true;
+    btnEl.classList.add("is-busy");
+    btnEl.innerHTML = '<span class="inline-spinner" aria-hidden="true"></span>' + esc(busyLabel || "Working...");
+    try {
+      return await asyncFn();
+    } finally {
+      if (document.body.contains(btnEl)) {
+        btnEl.disabled = false;
+        btnEl.classList.remove("is-busy");
+        btnEl.innerHTML = origHtml;
+      }
+    }
+  }
 
   function safeParse(str, fallback) {
     if (!str) return fallback;
@@ -81,8 +123,10 @@
       return;
     }
 
+    // Render cached/optimistic UI on frame 1 (<16ms) before network round-trip
+    renderAll();
+
     if (state.user) {
-      state.activeTab = "abstracts";
       await refreshAuthenticatedData();
     } else {
       await loadPublicBooks();
@@ -90,19 +134,32 @@
     }
   });
 
+  function setSyncing(flag) {
+    state.isSyncing = flag;
+    const indicator = document.getElementById("liveSyncPill");
+    if (indicator) {
+      indicator.style.display = flag ? "inline-flex" : "none";
+    }
+  }
+
   async function loadPublicBooks() {
+    setSyncing(true);
     try {
       const res = await window.LEVMS_API.call("listPublicBooks", {});
       state.publicBooks = res.books || [];
       if (!state.selectedBookCode && state.publicBooks.length) {
         state.selectedBookCode = state.publicBooks[0].bookCode;
       }
+      persistSnapshot();
     } catch (err) {
       toast("Backend connection note: " + err.message, 7000);
+    } finally {
+      setSyncing(false);
     }
   }
 
   async function refreshAuthenticatedData() {
+    setSyncing(true);
     try {
       const [booksRes, healthRes] = await Promise.all([
         window.LEVMS_API.call("listBooks", {}),
@@ -117,6 +174,11 @@
         localStorage.setItem(cfg.STORAGE_KEYS.SELECTED_BOOK, state.selectedBookCode);
       }
       await loadTabContent(state.activeTab);
+      persistSnapshot();
+
+      // Warm sibling tab in background so switching tabs later is 0ms instant
+      const warmTarget = state.activeTab === "abstracts" ? "manuscripts" : "abstracts";
+      loadTabContent(warmTarget).then(function () { persistSnapshot(); }).catch(function () {});
     } catch (err) {
       if (/expired|Authentication required/i.test(err.message)) {
         clearSession();
@@ -124,28 +186,45 @@
       } else {
         toast("Error loading workspace: " + err.message, 6500);
       }
+    } finally {
+      setSyncing(false);
     }
     renderAll();
   }
 
   async function loadTabContent(tab) {
     if (!state.user) return;
+    const bookFilter = state.selectedBookCode;
     if (tab === "abstracts") {
-      const res = await window.LEVMS_API.call("listAbstracts", { bookCode: state.selectedBookCode });
-      state.abstracts = res.abstracts || [];
+      const res = await window.LEVMS_API.call("listAbstracts", { bookCode: bookFilter });
+      if (state.selectedBookCode === bookFilter) {
+        state.abstracts = res.abstracts || [];
+        state.loadedTabs.abstracts = true;
+      }
     } else if (tab === "manuscripts") {
-      const res = await window.LEVMS_API.call("listManuscripts", { bookCode: state.selectedBookCode });
-      state.manuscripts = res.manuscripts || [];
+      const res = await window.LEVMS_API.call("listManuscripts", { bookCode: bookFilter });
+      if (state.selectedBookCode === bookFilter) {
+        state.manuscripts = res.manuscripts || [];
+        state.loadedTabs.manuscripts = true;
+      }
     } else if (tab === "templates") {
       const res = await window.LEVMS_API.call("listEmailTemplates", {});
       state.templates = res.templates || [];
+      state.loadedTabs.templates = true;
     }
+    persistSnapshot();
   }
 
   function clearSession() {
     localStorage.removeItem(cfg.STORAGE_KEYS.SESSION_TOKEN);
     localStorage.removeItem(cfg.STORAGE_KEYS.USER_PROFILE);
+    localStorage.removeItem(SNAPSHOT_KEY);
     state.user = null;
+    state.books = [];
+    state.abstracts = [];
+    state.manuscripts = [];
+    state.templates = [];
+    state.loadedTabs = { abstracts: false, manuscripts: false, templates: false };
     state.activeTab = "publicSubmit";
   }
 
@@ -188,16 +267,29 @@
     document.getElementById("globalBookSelect").onchange = async function (e) {
       state.selectedBookCode = e.target.value;
       localStorage.setItem(cfg.STORAGE_KEYS.SELECTED_BOOK, state.selectedBookCode);
-      await loadTabContent(state.activeTab);
+      state.loadedTabs.abstracts = false;
+      state.loadedTabs.manuscripts = false;
+      setSyncing(true);
+      renderNavigation();
+      try {
+        await loadTabContent(state.activeTab);
+      } finally {
+        setSyncing(false);
+      }
       renderAll();
     };
     document.getElementById("accountBtn").onclick = showChangePasswordModal;
-    document.getElementById("logoutBtn").onclick = async function () {
-      try { await window.LEVMS_API.call("logout", {}); } catch (e) {}
-      clearSession();
-      await loadPublicBooks();
-      renderAll();
-      toast("Signed out.");
+    document.getElementById("logoutBtn").onclick = function (e) {
+      const btn = e.currentTarget;
+      withBtnBusy(btn, "Signing out...", async function () {
+        // Optimistic sign-out: clear local state immediately and fire backend logout asynchronously
+        window.LEVMS_API.call("logout", {}).catch(function () {});
+        clearSession();
+        renderAll();
+        toast("Signed out.");
+        await loadPublicBooks();
+        renderAll();
+      });
     };
   }
 
@@ -224,11 +316,36 @@
 
     Array.from(nav.querySelectorAll("button")).forEach(function (btn) {
       btn.onclick = async function () {
-        state.activeTab = btn.getAttribute("data-tab");
-        if (state.user) await loadTabContent(state.activeTab);
-        renderAll();
+        const nextTab = btn.getAttribute("data-tab");
+        if (state.activeTab === nextTab && !state.user) return;
+        state.activeTab = nextTab;
+        const seq = ++state.syncSeq;
+
+        // Instant <16ms tab switch using in-memory data before hitting network!
+        if (state.user && (nextTab === "abstracts" || nextTab === "manuscripts" || nextTab === "templates")) {
+          state.isSyncing = true;
+          renderAll();
+          try {
+            await loadTabContent(nextTab);
+          } catch (err) {
+            toast(err.message);
+          } finally {
+            if (state.syncSeq === seq) {
+              state.isSyncing = false;
+              // Re-render only if user isn't actively typing into a search/form input
+              const activeEl = document.activeElement;
+              const isTyping = activeEl && (activeEl.tagName === "INPUT" || activeEl.tagName === "TEXTAREA" || activeEl.tagName === "SELECT");
+              if (!isTyping) renderAll();
+              else setSyncing(false);
+            }
+          }
+        } else {
+          renderAll();
+        }
       };
     });
+
+    const syncPillHtml = '<span id="liveSyncPill" class="sync-indicator" style="display:' + (state.isSyncing ? 'inline-flex' : 'none') + ';"><span class="inline-spinner"></span>Syncing...</span> ';
 
     if (state.user && state.systemHealth) {
       const liveBrowserUrl = (window.location.origin + window.location.pathname).replace(/\/?$/, "/");
@@ -236,6 +353,7 @@
       const mismatch = state.systemHealth.isAdmin && savedUrl !== liveBrowserUrl;
 
       healthBox.innerHTML = [
+        syncPillHtml,
         '<span class="badge">Gmail Quota Left: ' + esc(state.systemHealth.remainingEmailQuota) + '/day</span>',
         mismatch
           ? ' <button class="btn btn-primary btn-sm" id="syncUrlBtn">Sync Browser URL to Backend</button>'
@@ -256,7 +374,7 @@
         };
       }
     } else {
-      healthBox.innerHTML = '<span class="mono muted">Double-Blind Academic Workflow v2.4</span>';
+      healthBox.innerHTML = syncPillHtml + '<span class="mono muted">Double-Blind Academic Workflow v2.4</span>';
     }
   }
 
@@ -309,40 +427,47 @@
       '</div>'
     ].join("\n");
 
-    document.getElementById("pwdLoginForm").onsubmit = async function (e) {
+    document.getElementById("pwdLoginForm").onsubmit = function (e) {
       e.preventDefault();
-      try {
-        const res = await window.LEVMS_API.call("loginPassword", {
-          email: document.getElementById("loginEmail").value,
-          password: document.getElementById("loginPassword").value
-        });
-        completeSignIn(res);
-      } catch (err) {
-        toast(err.message, 6000);
-      }
+      const submitBtn = e.target.querySelector('button[type="submit"]');
+      withBtnBusy(submitBtn, "Signing in...", async function () {
+        try {
+          const res = await window.LEVMS_API.call("loginPassword", {
+            email: document.getElementById("loginEmail").value,
+            password: document.getElementById("loginPassword").value
+          });
+          await completeSignIn(res);
+        } catch (err) {
+          toast(err.message, 6000);
+        }
+      });
     };
 
-    document.getElementById("sendOtpBtn").onclick = async function () {
+    document.getElementById("sendOtpBtn").onclick = function (e) {
       const email = document.getElementById("otpEmail").value.trim();
-      try {
-        const res = await window.LEVMS_API.call("requestOtp", { email: email });
-        document.getElementById("otpVerifyBox").classList.remove("hidden");
-        toast(res.message);
-      } catch (err) {
-        toast(err.message, 6000);
-      }
+      withBtnBusy(e.currentTarget, "Sending code...", async function () {
+        try {
+          const res = await window.LEVMS_API.call("requestOtp", { email: email });
+          document.getElementById("otpVerifyBox").classList.remove("hidden");
+          toast(res.message);
+        } catch (err) {
+          toast(err.message, 6000);
+        }
+      });
     };
 
-    document.getElementById("verifyOtpBtn").onclick = async function () {
-      try {
-        const res = await window.LEVMS_API.call("verifyOtp", {
-          email: document.getElementById("otpEmail").value.trim(),
-          otpCode: document.getElementById("otpCodeInput").value.trim()
-        });
-        completeSignIn(res);
-      } catch (err) {
-        toast(err.message, 6000);
-      }
+    document.getElementById("verifyOtpBtn").onclick = function (e) {
+      withBtnBusy(e.currentTarget, "Verifying...", async function () {
+        try {
+          const res = await window.LEVMS_API.call("verifyOtp", {
+            email: document.getElementById("otpEmail").value.trim(),
+            otpCode: document.getElementById("otpCodeInput").value.trim()
+          });
+          await completeSignIn(res);
+        } catch (err) {
+          toast(err.message, 6000);
+        }
+      });
     };
   }
 
@@ -351,8 +476,10 @@
     localStorage.setItem(cfg.STORAGE_KEYS.USER_PROFILE, JSON.stringify(res.user));
     state.user = res.user;
     state.activeTab = "abstracts";
-    await refreshAuthenticatedData();
+    state.isSyncing = true;
+    renderAll();
     toast("Signed in as " + res.user.fullName);
+    await refreshAuthenticatedData();
   }
 
   function showChangePasswordModal() {
@@ -363,17 +490,20 @@
       '  <button type="submit" class="btn btn-primary">Update Password</button>',
       '</form>'
     ].join(""));
-    document.getElementById("changePwdForm").onsubmit = async function (e) {
+    document.getElementById("changePwdForm").onsubmit = function (e) {
       e.preventDefault();
-      try {
-        const res = await window.LEVMS_API.call("changePassword", {
-          newPassword: document.getElementById("newPwdInput").value
-        });
-        closeModal();
-        toast(res.message);
-      } catch (err) {
-        toast(err.message);
-      }
+      const btn = e.target.querySelector('button[type="submit"]');
+      withBtnBusy(btn, "Updating...", async function () {
+        try {
+          const res = await window.LEVMS_API.call("changePassword", {
+            newPassword: document.getElementById("newPwdInput").value
+          });
+          closeModal();
+          toast(res.message);
+        } catch (err) {
+          toast(err.message);
+        }
+      });
     };
   }
 
@@ -689,8 +819,8 @@
 
     const coBtn = document.getElementById("saveCoEdRecBtn");
     if (coBtn) {
-      coBtn.onclick = async function () {
-        coBtn.disabled = true;
+      coBtn.onclick = function () {
+        withBtnBusy(coBtn, "Saving...", async function () {
         try {
           await window.LEVMS_API.call("submitCoEditorAbstractReview", {
             abstractId: a.abstractId,
@@ -703,8 +833,8 @@
           toast("Co-Editor screening saved.");
         } catch (err) {
           toast(err.message);
-          coBtn.disabled = false;
         }
+        });
       };
     }
 
@@ -727,8 +857,8 @@
       leadCommentEl.oninput = updatePreview;
       updatePreview();
 
-      document.getElementById("saveLeadDecBtn").onclick = async function (e) {
-        e.target.disabled = true;
+      document.getElementById("saveLeadDecBtn").onclick = function (e) {
+        withBtnBusy(e.currentTarget, "Saving & sending...", async function () {
         try {
           const res = await window.LEVMS_API.call("submitLeadAbstractDecision", {
             abstractId: a.abstractId,
@@ -742,8 +872,8 @@
           toast("Decision saved (" + res.status + ")." + (res.emailWarning ? " Note: " + res.emailWarning : ""));
         } catch (err) {
           toast(err.message, 6000);
-          e.target.disabled = false;
         }
+        });
       };
     }
   }
@@ -955,8 +1085,8 @@
 
     // Individual file download handlers
     Array.from(document.querySelectorAll("[data-dl-fileid]")).forEach(function (btn) {
-      btn.onclick = async function () {
-        btn.disabled = true;
+      btn.onclick = function () {
+        withBtnBusy(btn, "Downloading...", async function () {
         try {
           const res = await window.LEVMS_API.call("downloadManuscriptProxy", {
             manuscriptId: m.manuscriptId,
@@ -966,9 +1096,8 @@
           toast("Downloaded " + res.fileName);
         } catch (err) {
           toast(err.message);
-        } finally {
-          btn.disabled = false;
         }
+        });
       };
     });
 
@@ -1158,45 +1287,51 @@
       '</div>'
     ].join("\n");
 
-    document.getElementById("saveBookForm").onsubmit = async function (e) {
+    document.getElementById("saveBookForm").onsubmit = function (e) {
       e.preventDefault();
-      try {
-        const res = await window.LEVMS_API.call("saveBook", {
-          bookCode: document.getElementById("bkCode").value,
-          title: document.getElementById("bkTitle").value,
-          senderName: document.getElementById("bkSender").value,
-          replyToEmail: document.getElementById("bkReply").value,
-          visibility: document.getElementById("bkVis").value,
-          abstractDeadline: document.getElementById("bkAbsDue").value,
-          manuscriptDeadline: document.getElementById("bkMsDue").value,
-          leadEditorEmails: document.getElementById("bkLeads").value,
-          coEditorEmails: document.getElementById("bkCoEds").value
-        });
-        state.selectedBookCode = res.book.bookCode;
-        await refreshAuthenticatedData();
-        toast(res.message);
-      } catch (err) {
-        toast(err.message);
-      }
+      const btn = e.target.querySelector('button[type="submit"]');
+      withBtnBusy(btn, "Saving volume...", async function () {
+        try {
+          const res = await window.LEVMS_API.call("saveBook", {
+            bookCode: document.getElementById("bkCode").value,
+            title: document.getElementById("bkTitle").value,
+            senderName: document.getElementById("bkSender").value,
+            replyToEmail: document.getElementById("bkReply").value,
+            visibility: document.getElementById("bkVis").value,
+            abstractDeadline: document.getElementById("bkAbsDue").value,
+            manuscriptDeadline: document.getElementById("bkMsDue").value,
+            leadEditorEmails: document.getElementById("bkLeads").value,
+            coEditorEmails: document.getElementById("bkCoEds").value
+          });
+          state.selectedBookCode = res.book.bookCode;
+          await refreshAuthenticatedData();
+          toast(res.message);
+        } catch (err) {
+          toast(err.message);
+        }
+      });
     };
 
-    document.getElementById("upsertUserForm").onsubmit = async function (e) {
+    document.getElementById("upsertUserForm").onsubmit = function (e) {
       e.preventDefault();
-      try {
-        const res = await window.LEVMS_API.call("upsertUserAccount", {
-          email: document.getElementById("usrEmail").value,
-          fullName: document.getElementById("usrName").value,
-          affiliation: document.getElementById("usrAffil").value,
-          tempPassword: document.getElementById("usrTempPwd").value,
-          roles: [document.getElementById("usrRole").value],
-          bookCode: document.getElementById("usrBookCode").value
-        });
-        e.target.reset();
-        await refreshAuthenticatedData();
-        toast(res.message);
-      } catch (err) {
-        toast(err.message);
-      }
+      const btn = e.target.querySelector('button[type="submit"]');
+      withBtnBusy(btn, "Saving account...", async function () {
+        try {
+          const res = await window.LEVMS_API.call("upsertUserAccount", {
+            email: document.getElementById("usrEmail").value,
+            fullName: document.getElementById("usrName").value,
+            affiliation: document.getElementById("usrAffil").value,
+            tempPassword: document.getElementById("usrTempPwd").value,
+            roles: [document.getElementById("usrRole").value],
+            bookCode: document.getElementById("usrBookCode").value
+          });
+          e.target.reset();
+          await refreshAuthenticatedData();
+          toast(res.message);
+        } catch (err) {
+          toast(err.message);
+        }
+      });
     };
   }
 
@@ -1231,22 +1366,24 @@
     sel.onchange = function () { populate(Number(sel.value)); };
     if (state.templates.length) populate(0);
 
-    document.getElementById("saveTplBtn").onclick = async function () {
+    document.getElementById("saveTplBtn").onclick = function (e) {
       const base = state.templates[Number(sel.value)];
       if (!base) return;
-      try {
-        const res = await window.LEVMS_API.call("saveEmailTemplate", {
-          templateKey: base.templateKey,
-          bookCode: document.getElementById("tplBookCode").value,
-          subjectTemplate: document.getElementById("tplSubject").value,
-          bodyTemplate: document.getElementById("tplBody").value
-        });
-        await loadTabContent("templates");
-        renderAll();
-        toast(res.message);
-      } catch (err) {
-        toast(err.message);
-      }
+      withBtnBusy(e.currentTarget, "Saving template...", async function () {
+        try {
+          const res = await window.LEVMS_API.call("saveEmailTemplate", {
+            templateKey: base.templateKey,
+            bookCode: document.getElementById("tplBookCode").value,
+            subjectTemplate: document.getElementById("tplSubject").value,
+            bodyTemplate: document.getElementById("tplBody").value
+          });
+          await loadTabContent("templates");
+          renderAll();
+          toast(res.message);
+        } catch (err) {
+          toast(err.message);
+        }
+      });
     };
   }
 
