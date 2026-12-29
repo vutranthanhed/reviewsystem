@@ -1,13 +1,25 @@
 /**
- * LEVMS v2.4.4 — Main Frontend Application Controller (Model A Self-Hosted Edition)
- * Includes: Full-Width HTML Emails, dd/MM/yyyy Dates, One-Click Author Submission,
- * Direct Chapter Invitations, CC Email Support & Author/Reviewer Invitation Withdrawals
+ * LEVMS v2.5.0 — Main Frontend Application Controller (Model A Self-Hosted Edition)
+ * In-Place Upgrade from v2.4.4 — 100% compatible with existing 7-tab Sheet & tokens.
+ *
+ * Key v2.5 Upgrades:
+ *  - Clickable KPI progress strips on Abstracts & Manuscripts
+ *  - Duplicate detection banner & safe preview/cleanup modal
+ *  - Two-column Abstract Triage Workspace with Structured Abstract Reader & Prev/Next nav
+ *  - Explicit Decision Cards (no accidental INVITED default) + pre-send confirmation
+ *  - Real interpolated Email Preview + Live Template Studio + Test Email to Myself
+ *  - Full Peer Review Rubric Display (FormResponsesJSON) for both Editors and Authors
+ *  - Reviewer Link Recovery / Rotation & Author/Reviewer Friendly Reminder Modals
+ *  - Live .docx 6,000-word pre-upload counter & editor word-count badges
+ *  - Book Edit + Custom Form Schema Builder + Users/Team Directory
+ *  - In-App System Diagnostics (Active Sheet & Drive links) + Live Audit Log viewer
+ *  - One-click Excel (.xlsx) editorial tracker exports & non-flickering search/sort
  */
 (function () {
   if (window.LEVMS_PREFLIGHT_BLOCKED) return;
 
   const cfg = window.LEVMS_CONFIG;
-  const SNAPSHOT_KEY = "levms_v24_ui_snapshot";
+  const SNAPSHOT_KEY = "levms_v25_ui_snapshot";
   const cachedSnap = safeParse(localStorage.getItem(SNAPSHOT_KEY), {});
   const initialUser = safeParse(localStorage.getItem(cfg.STORAGE_KEYS.USER_PROFILE), null);
 
@@ -20,11 +32,26 @@
     abstracts: initialUser ? (cachedSnap.abstracts || []) : [],
     manuscripts: initialUser ? (cachedSnap.manuscripts || []) : [],
     templates: initialUser ? (cachedSnap.templates || []) : [],
+    users: [],
+    auditLog: [],
     loadedTabs: {
       abstracts: Boolean(initialUser && cachedSnap.abstracts),
       manuscripts: Boolean(initialUser && cachedSnap.manuscripts),
-      templates: Boolean(initialUser && cachedSnap.templates)
+      templates: Boolean(initialUser && cachedSnap.templates),
+      users: false,
+      system: false
     },
+    absSearch: "",
+    absStatusFilter: "ALL",
+    absSort: { key: "submissionId", dir: "asc" },
+    msSearch: "",
+    msStatusFilter: "ALL",
+    msSort: { key: "submissionId", dir: "asc" },
+    auditSearch: "",
+    userSearch: "",
+    selectedTplKey: "",
+    selectedTplBook: "",
+    editingBookCode: "",
     isSyncing: false,
     syncSeq: 0,
     systemHealth: initialUser ? (cachedSnap.systemHealth || null) : null,
@@ -84,14 +111,56 @@
       .replace(/"/g, "&quot;");
   }
 
+  function naturalCompare(a, b) {
+    return String(a || "").localeCompare(String(b || ""), undefined, { numeric: true, sensitivity: "base" });
+  }
+
+  function countWords(text) {
+    const clean = String(text || "").trim();
+    if (!clean) return 0;
+    return clean.split(/\s+/).filter(Boolean).length;
+  }
+
+  function formatShortDateTime(isoStr) {
+    if (!isoStr) return "—";
+    try {
+      const d = new Date(isoStr);
+      if (isNaN(d.getTime())) return String(isoStr);
+      const dd = String(d.getDate()).padStart(2, "0");
+      const mm = String(d.getMonth() + 1).padStart(2, "0");
+      const yyyy = d.getFullYear();
+      const hh = String(d.getHours()).padStart(2, "0");
+      const mi = String(d.getMinutes()).padStart(2, "0");
+      return dd + "/" + mm + "/" + yyyy + " " + hh + ":" + mi;
+    } catch (e) {
+      return String(isoStr);
+    }
+  }
+
   function toIsoDateForInput(val) {
-    const s = String(val || "").trim();
+    const s = String(val || "").replace(/^'+/, "").trim();
     if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
-    const dmy = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
-    if (dmy) {
-      return dmy[3] + "-" + dmy[2].padStart(2, "0") + "-" + dmy[1].padStart(2, "0");
+    const isoPrefix = s.match(/^(\d{4}-\d{2}-\d{2})T/);
+    if (isoPrefix) return isoPrefix[1];
+    const slash = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+    if (slash) {
+      const p1 = parseInt(slash[1], 10);
+      const p2 = parseInt(slash[2], 10);
+      const yyyy = slash[3];
+      // Auto-correct US M/D/YYYY cells like "2/28/2027"
+      if (p2 > 12 && p1 >= 1 && p1 <= 12) {
+        return yyyy + "-" + String(p1).padStart(2, "0") + "-" + String(p2).padStart(2, "0");
+      }
+      return yyyy + "-" + String(p2).padStart(2, "0") + "-" + String(p1).padStart(2, "0");
     }
     return "";
+  }
+
+  function formatDateDisplay(val) {
+    const iso = toIsoDateForInput(val);
+    if (!iso) return String(val || "");
+    const parts = iso.split("-");
+    return parts[2] + "/" + parts[1] + "/" + parts[0];
   }
 
   function extractEmailsJs(raw) {
@@ -105,9 +174,56 @@
     return out;
   }
 
+  function copyToClipboard(text, successMsg) {
+    if (!text) return;
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(function () {
+        toast(successMsg || "Copied to clipboard.");
+      }).catch(function () {
+        fallbackCopy(text, successMsg);
+      });
+    } else {
+      fallbackCopy(text, successMsg);
+    }
+  }
+
+  function fallbackCopy(text, successMsg) {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    try { document.execCommand("copy"); toast(successMsg || "Copied to clipboard."); } catch (e) {}
+    document.body.removeChild(ta);
+  }
+
   function getBookByCode(bookCode) {
     const code = String(bookCode || "").toUpperCase();
     return (state.books || []).find(function (b) { return String(b.bookCode).toUpperCase() === code; }) || null;
+  }
+
+  function findTemplateForBook(tplKey, bookCode) {
+    const key = String(tplKey || "").toUpperCase();
+    const code = String(bookCode || "").toUpperCase();
+    let found = (state.templates || []).find(function (t) {
+      return String(t.templateKey).toUpperCase() === key && String(t.bookCode).toUpperCase() === code;
+    });
+    if (!found) {
+      found = (state.templates || []).find(function (t) {
+        return String(t.templateKey).toUpperCase() === key && String(t.bookCode).toUpperCase() === "DEFAULT";
+      });
+    }
+    return found || null;
+  }
+
+  function interpolateJs(str, vars) {
+    let out = String(str || "");
+    Object.keys(vars || {}).forEach(function (k) {
+      const val = vars[k] !== undefined && vars[k] !== null ? String(vars[k]) : "";
+      out = out.replace(new RegExp("\\{\\{\\s*" + k + "\\s*\\}\\}", "g"), val);
+    });
+    return out;
   }
 
   function resolvePreviewCcList(prefix, primaryTo, bookCode, coAuthorsRaw, allowCoAuthors) {
@@ -139,7 +255,7 @@
       '<div class="field" style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;padding:0.6rem 0.75rem;margin-bottom:0.75rem;">',
       '  <label style="margin-bottom:0.3rem;"><strong>CC / Copy Additional Recipients (Optional)</strong></label>',
       '  <input type="text" id="' + prefix + 'CcEmails" placeholder="colleague1@uni.edu, coeditor@uni.edu (comma or semicolon separated)">',
-      '  <div class="flex-row" style="margin-top:0.45rem;gap:1rem;font-size:0.82rem;">',
+      '  <div class="flex-row" style="margin-top:0.45rem;gap:1rem;font-size:0.81rem;">',
       allowCoAuthors
         ? '    <label style="display:inline-flex;align-items:center;gap:0.35rem;cursor:pointer;margin:0;"><input type="checkbox" id="' + prefix + 'CcCoAuthors"' + (hasCoAuthorEmails ? ' checked' : '') + '> Auto-CC listed Co-Author email(s)</label>'
         : '',
@@ -164,11 +280,111 @@
     const raw = String(st || "PENDING").toUpperCase();
     const label = raw.replace(/_/g, " ");
     let cls = "badge";
-    if (/INVITED|ACCEPTED|COMPLETED/.test(raw)) cls += " badge-green";
+    if (/INVITED|ACCEPTED|COMPLETED/.test(raw) && !/WITHDRAWN/.test(raw)) cls += " badge-green";
     else if (/SUBMITTED|TRIAGE|REVIEW/.test(raw)) cls += " badge-blue";
     else if (/REVISION|AWAITING|PENDING/.test(raw)) cls += " badge-amber";
     else if (/REJECT|DECLINED|COI|WITHDRAWN/.test(raw)) cls += " badge-red";
     return '<span class="' + cls + '">' + esc(label) + '</span>';
+  }
+
+  /**
+   * Formats structured abstracts (Background:, Tension(s) Addressed:, Central Question(s):,
+   * Main Arguments:, Research Design:) into scannable labeled sections for fast editorial reading.
+   */
+  function renderStructuredAbstractHtml(rawText) {
+    const text = String(rawText || "").replace(/\r\n/g, "\n").trim();
+    if (!text) return '<div class="muted">No abstract text provided.</div>';
+
+    const headingRegex = /^(Background|Tension\(s\)\s*Addressed|Tensions?\s*Addressed|Central\s*Question\(s\)|Research\s*Question\(s\)|Main\s*Arguments?|Research\s*Design|Methodology|Significance|Contribution|References?)\s*:\s*$/gim;
+    const matches = [];
+    let m;
+    while ((m = headingRegex.exec(text)) !== null) {
+      matches.push({ label: m[1], index: m.index, end: m.index + m[0].length });
+    }
+
+    if (matches.length === 0) {
+      return '<div class="abstract-section-body">' + esc(text) + '</div>';
+    }
+
+    const sections = [];
+    if (matches[0].index > 0) {
+      const lead = text.slice(0, matches[0].index).trim();
+      if (lead) sections.push({ label: "Summary", body: lead });
+    }
+    for (let i = 0; i < matches.length; i++) {
+      const start = matches[i].end;
+      const end = (i + 1 < matches.length) ? matches[i + 1].index : text.length;
+      const body = text.slice(start, end).trim();
+      if (body) sections.push({ label: matches[i].label, body: body });
+    }
+
+    return sections.map(function (s) {
+      return [
+        '<div class="abstract-section">',
+        '  <div class="abstract-section-label">' + esc(s.label) + '</div>',
+        '  <div class="abstract-section-body">' + esc(s.body) + '</div>',
+        '</div>'
+      ].join("");
+    }).join("");
+  }
+
+  /**
+   * Renders qualitative Peer Review Rubric answers (FormResponsesJSON) matched to schema labels.
+   */
+  function renderRubricResponsesHtml(formResponses, reviewFormSchema) {
+    const resp = (formResponses && typeof formResponses === "object") ? formResponses : {};
+    const keys = Object.keys(resp).filter(function (k) { return String(resp[k] || "").trim() !== ""; });
+    if (!keys.length) return "";
+
+    const labelMap = {};
+    (reviewFormSchema || []).forEach(function (f) {
+      if (f && f.id) labelMap[f.id] = f.label || f.id;
+    });
+
+    // Order by schema first, then any extra keys
+    const orderedKeys = [];
+    (reviewFormSchema || []).forEach(function (f) {
+      if (f && f.id && keys.indexOf(f.id) !== -1) orderedKeys.push(f.id);
+    });
+    keys.forEach(function (k) {
+      if (orderedKeys.indexOf(k) === -1) orderedKeys.push(k);
+    });
+
+    return '<div class="rubric-grid">' + orderedKeys.map(function (k) {
+      const label = labelMap[k] || k.replace(/_/g, " ");
+      return [
+        '<div class="rubric-item">',
+        '  <div class="rubric-item-label">' + esc(label) + '</div>',
+        '  <div style="white-space:pre-wrap;">' + esc(resp[k]) + '</div>',
+        '</div>'
+      ].join("");
+    }).join("") + '</div>';
+  }
+
+  function renderWordCountBadge(wc) {
+    if (typeof wc !== "number" || isNaN(wc)) return "";
+    const limit = Number(cfg.WORD_LIMIT_SOFT_MAX || 6000);
+    if (wc > limit) {
+      return ' <span class="badge badge-amber" title="Exceeds ' + limit.toLocaleString() + '-word guideline">' + wc.toLocaleString() + ' words (over ' + limit.toLocaleString() + ')</span>';
+    }
+    return ' <span class="badge badge-green">' + wc.toLocaleString() + ' words</span>';
+  }
+
+  function detectClientDuplicateSet(abstracts) {
+    const counts = {};
+    (abstracts || []).forEach(function (a) {
+      const k = String(a.bookCode || "").toUpperCase() + "::" + String(a.submissionId || "").toUpperCase();
+      counts[k] = (counts[k] || 0) + 1;
+    });
+    const dupKeys = {};
+    let extraRows = 0;
+    Object.keys(counts).forEach(function (k) {
+      if (counts[k] > 1) {
+        dupKeys[k] = counts[k];
+        extraRows += (counts[k] - 1);
+      }
+    });
+    return { dupKeys: dupKeys, extraRows: extraRows };
   }
 
   function toast(msg, durationMs) {
@@ -180,10 +396,18 @@
     el._timer = setTimeout(function () { el.style.display = "none"; }, durationMs || 4800);
   }
 
-  function openModal(titleHtml, bodyHtml) {
+  function openModal(titleHtml, bodyHtml, opts) {
+    const options = opts || {};
+    const box = document.getElementById("modalBox");
+    if (box) {
+      box.classList.toggle("modal-wide", Boolean(options.wide));
+    }
     document.getElementById("modalTitle").innerHTML = titleHtml;
+    const actionsEl = document.getElementById("modalHeaderActions");
+    if (actionsEl) actionsEl.innerHTML = options.headerActionsHtml || "";
     document.getElementById("modalBody").innerHTML = bodyHtml;
     document.getElementById("modalBackdrop").style.display = "flex";
+    document.getElementById("modalBackdrop").scrollTop = 0;
   }
 
   function closeModal() {
@@ -201,20 +425,20 @@
     document.getElementById("modalBackdrop").addEventListener("click", function (e) {
       if (e.target.id === "modalBackdrop") closeModal();
     });
+    document.addEventListener("keydown", function (e) {
+      if (e.key === "Escape") closeModal();
+    });
 
-    // One-Click Tokenized Reviewer Workspace Mode
     if (state.reviewToken) {
       await loadOneClickReviewerWorkspace();
       return;
     }
 
-    // One-Click Tokenized Author Submission Workspace Mode
     if (state.authorToken) {
       await loadOneClickAuthorWorkspace();
       return;
     }
 
-    // Render cached/optimistic UI on frame 1 (<16ms) before network round-trip
     renderAll();
 
     if (state.user) {
@@ -267,9 +491,15 @@
       await loadTabContent(state.activeTab);
       persistSnapshot();
 
-      // Warm sibling tab in background so switching tabs later is 0ms instant
-      const warmTarget = state.activeTab === "abstracts" ? "manuscripts" : "abstracts";
-      loadTabContent(warmTarget).then(function () { persistSnapshot(); }).catch(function () {});
+      // Warm templates & sibling tabs in background for live email previews & 0ms tab switches
+      const warmPromises = [];
+      if (state.activeTab !== "manuscripts") warmPromises.push(loadTabContent("manuscripts").catch(function () {}));
+      if (state.activeTab !== "abstracts") warmPromises.push(loadTabContent("abstracts").catch(function () {}));
+      if (isAdminOrLead() && !state.templates.length) warmPromises.push(loadTabContent("templates").catch(function () {}));
+      Promise.all(warmPromises).then(function () {
+        persistSnapshot();
+        renderNavigation();
+      });
     } catch (err) {
       if (/expired|Authentication required/i.test(err.message)) {
         clearSession();
@@ -302,6 +532,22 @@
       const res = await window.LEVMS_API.call("listEmailTemplates", {});
       state.templates = res.templates || [];
       state.loadedTabs.templates = true;
+    } else if (tab === "booksRoles") {
+      const [booksRes, usersRes] = await Promise.all([
+        window.LEVMS_API.call("listBooks", {}),
+        window.LEVMS_API.call("listUsers", {})
+      ]);
+      state.books = booksRes.books || [];
+      state.users = usersRes.users || [];
+      state.loadedTabs.users = true;
+    } else if (tab === "system") {
+      const [healthRes, logRes] = await Promise.all([
+        window.LEVMS_API.call("getSystemHealth", {}),
+        window.LEVMS_API.call("listAuditLog", { bookCode: bookFilter, limit: 200 })
+      ]);
+      state.systemHealth = healthRes;
+      state.auditLog = logRes.entries || [];
+      state.loadedTabs.system = true;
     }
     persistSnapshot();
   }
@@ -315,7 +561,9 @@
     state.abstracts = [];
     state.manuscripts = [];
     state.templates = [];
-    state.loadedTabs = { abstracts: false, manuscripts: false, templates: false };
+    state.users = [];
+    state.auditLog = [];
+    state.loadedTabs = { abstracts: false, manuscripts: false, templates: false, users: false, system: false };
     state.activeTab = "publicSubmit";
   }
 
@@ -349,8 +597,8 @@
       : '<option value="">No Books Created Yet</option>';
 
     box.innerHTML = [
-      '<select id="globalBookSelect">' + bookOpts + '</select>',
-      '<span class="badge badge-inverted">' + esc(state.user.email) + ' [' + esc(state.user.roles.join(", ")) + ']</span>',
+      '<select id="globalBookSelect" aria-label="Active Volume">' + bookOpts + '</select>',
+      '<span class="badge badge-inverted">' + esc(state.user.email) + '</span>',
       '<button class="btn btn-sm" id="accountBtn">Password</button>',
       '<button class="btn btn-sm" id="logoutBtn">Sign Out</button>'
     ].join("");
@@ -360,6 +608,7 @@
       localStorage.setItem(cfg.STORAGE_KEYS.SELECTED_BOOK, state.selectedBookCode);
       state.loadedTabs.abstracts = false;
       state.loadedTabs.manuscripts = false;
+      state.loadedTabs.system = false;
       setSyncing(true);
       renderNavigation();
       try {
@@ -373,7 +622,6 @@
     document.getElementById("logoutBtn").onclick = function (e) {
       const btn = e.currentTarget;
       withBtnBusy(btn, "Signing out...", async function () {
-        // Optimistic sign-out: clear local state immediately and fire backend logout asynchronously
         window.LEVMS_API.call("logout", {}).catch(function () {});
         clearSession();
         renderAll();
@@ -388,21 +636,25 @@
     const nav = document.getElementById("navTabs");
     const healthBox = document.getElementById("healthBadgeBox");
 
-    const tabs = [{ id: "publicSubmit", label: "Submit Chapter Abstract" }];
+    const tabs = [{ id: "publicSubmit", label: "Submit Abstract" }];
     if (!state.user) {
       tabs.push({ id: "login", label: "Sign In" });
     } else {
-      tabs.push({ id: "abstracts", label: "Abstracts & Screening" });
-      tabs.push({ id: "manuscripts", label: "Manuscripts & Peer Review" });
+      tabs.push({ id: "abstracts", label: "Abstracts & Screening", count: state.abstracts.length });
+      tabs.push({ id: "manuscripts", label: "Manuscripts & Reviews", count: state.manuscripts.length });
       if (isAdminOrLead()) {
-        tabs.push({ id: "booksRoles", label: "Books & Co-Editors" });
+        tabs.push({ id: "booksRoles", label: "Books, Forms & Team" });
         tabs.push({ id: "templates", label: "Email Templates" });
+        const dupBadgeCount = (state.systemHealth && state.systemHealth.duplicateAbstractCount) || detectClientDuplicateSet(state.abstracts).extraRows;
+        tabs.push({ id: "system", label: "System & Activity", alertCount: dupBadgeCount > 0 ? dupBadgeCount : 0 });
       }
     }
 
     nav.innerHTML = tabs.map(function (t) {
       const cls = state.activeTab === t.id ? "tab-btn active" : "tab-btn";
-      return '<button class="' + cls + '" data-tab="' + t.id + '">' + esc(t.label) + '</button>';
+      const countHtml = typeof t.count === "number" ? '<span class="tab-count">' + t.count + '</span>' : '';
+      const alertHtml = t.alertCount ? '<span class="badge badge-amber" style="padding:0.04rem 0.42rem;font-size:0.7rem;">' + t.alertCount + ' dup</span>' : '';
+      return '<button class="' + cls + '" data-tab="' + t.id + '">' + esc(t.label) + countHtml + alertHtml + '</button>';
     }).join("");
 
     Array.from(nav.querySelectorAll("button")).forEach(function (btn) {
@@ -412,8 +664,7 @@
         state.activeTab = nextTab;
         const seq = ++state.syncSeq;
 
-        // Instant <16ms tab switch using in-memory data before hitting network!
-        if (state.user && (nextTab === "abstracts" || nextTab === "manuscripts" || nextTab === "templates")) {
+        if (state.user && ["abstracts", "manuscripts", "templates", "booksRoles", "system"].indexOf(nextTab) !== -1) {
           state.isSyncing = true;
           renderAll();
           try {
@@ -423,7 +674,6 @@
           } finally {
             if (state.syncSeq === seq) {
               state.isSyncing = false;
-              // Re-render only if user isn't actively typing into a search/form input
               const activeEl = document.activeElement;
               const isTyping = activeEl && (activeEl.tagName === "INPUT" || activeEl.tagName === "TEXTAREA" || activeEl.tagName === "SELECT");
               if (!isTyping) renderAll();
@@ -436,19 +686,23 @@
       };
     });
 
-    const syncPillHtml = '<span id="liveSyncPill" class="sync-indicator" style="display:' + (state.isSyncing ? 'inline-flex' : 'none') + ';"><span class="inline-spinner"></span>Syncing...</span> ';
+    const syncPillHtml = '<span id="liveSyncPill" class="sync-indicator" style="display:' + (state.isSyncing ? 'inline-flex' : 'none') + ';"><span class="inline-spinner"></span>Syncing...</span>';
 
     if (state.user && state.systemHealth) {
       const liveBrowserUrl = (window.location.origin + window.location.pathname).replace(/\/?$/, "/");
       const savedUrl = (state.systemHealth.frontendUrl || "").replace(/\/?$/, "/");
       const mismatch = state.systemHealth.isAdmin && savedUrl !== liveBrowserUrl;
+      const sheetLinkHtml = state.systemHealth.spreadsheetUrl
+        ? '<a class="btn btn-sm" href="' + esc(state.systemHealth.spreadsheetUrl) + '" target="_blank" rel="noopener" title="Open the active Master Google Sheet">Active Sheet &nearr;</a>'
+        : '';
 
       healthBox.innerHTML = [
         syncPillHtml,
-        '<span class="badge">Gmail Quota Left: ' + esc(state.systemHealth.remainingEmailQuota) + '/day</span>',
+        '<span class="badge">Gmail Quota: ' + esc(state.systemHealth.remainingEmailQuota) + '/day</span>',
+        sheetLinkHtml,
         mismatch
-          ? ' <button class="btn btn-primary btn-sm" id="syncUrlBtn">Sync Browser URL to Backend</button>'
-          : ' <span class="badge">URL Synced</span>'
+          ? '<button class="btn btn-primary btn-sm" id="syncUrlBtn">Sync URL</button>'
+          : '<span class="badge badge-green">v2.5 Synced</span>'
       ].join("");
 
       const syncBtn = document.getElementById("syncUrlBtn");
@@ -465,7 +719,7 @@
         };
       }
     } else {
-      healthBox.innerHTML = syncPillHtml + '<span class="mono muted">Double-Blind Academic Workflow v2.4</span>';
+      healthBox.innerHTML = syncPillHtml + '<span class="mono muted">Double-Blind Academic Workflow v2.5</span>';
     }
   }
 
@@ -483,17 +737,19 @@
       renderBooksAndRolesView(main);
     } else if (state.activeTab === "templates") {
       renderTemplatesView(main);
+    } else if (state.activeTab === "system") {
+      renderSystemAndActivityView(main);
     }
   }
 
-  // ---- 1. LOGIN VIEW (Zero-Quota Password Default + Optional OTP) ----
+  // ---- 1. LOGIN VIEW ----
   function renderLoginView(container) {
     container.innerHTML = [
       '<div class="panel" style="max-width:560px;margin:0 auto;">',
-      '  <div class="panel-header"><h2 class="panel-title">Editorial & Author Sign In</h2><span class="badge badge-inverted">ZERO-QUOTA PASSWORD AUTH</span></div>',
+      '  <div class="panel-header"><h2 class="panel-title">Editorial &amp; Author Sign In</h2><span class="badge badge-inverted">ZERO-QUOTA PASSWORD AUTH</span></div>',
       '  <div class="panel-body">',
       '    <div class="subcard">',
-      '      <strong>Option A: Password Sign In (Recommended — Uses 0 Email Quota)</strong>',
+      '      <strong>Option A: Password Sign In (Recommended &mdash; Uses 0 Email Quota)</strong>',
       '      <form id="pwdLoginForm" class="mt-1">',
       '        <div class="field"><label>Email Address</label><input type="email" id="loginEmail" required placeholder="editor.or.author@university.edu"></div>',
       '        <div class="field"><label>Password</label><input type="password" id="loginPassword" required placeholder="••••••••"></div>',
@@ -510,7 +766,7 @@
       '      <div id="otpVerifyBox" class="hidden mt-1">',
       '        <div class="flex-row">',
       '          <input type="text" id="otpCodeInput" placeholder="6-digit code" style="max-width:160px;">',
-      '          <button type="button" class="btn btn-primary" id="verifyOtpBtn">Verify & Sign In</button>',
+      '          <button type="button" class="btn btn-primary" id="verifyOtpBtn">Verify &amp; Sign In</button>',
       '        </div>',
       '      </div>',
       '    </div>',
@@ -574,21 +830,26 @@
   }
 
   function showChangePasswordModal() {
-    openModal("Account Security — Set / Change Password", [
+    openModal("Account Security &mdash; Set / Change Password", [
       '<form id="changePwdForm">',
-      '  <p class="muted">Setting a password allows instant zero-email sign-in across sessions.</p>',
+      '  <p class="muted">Setting a strong unique password allows instant zero-email sign-in across sessions and secures your editorial portal.</p>',
       '  <div class="field"><label>New Password (minimum 8 characters)</label><input type="password" id="newPwdInput" minlength="8" required></div>',
+      '  <div class="field"><label>Confirm New Password</label><input type="password" id="newPwdConfirm" minlength="8" required></div>',
       '  <button type="submit" class="btn btn-primary">Update Password</button>',
       '</form>'
     ].join(""));
     document.getElementById("changePwdForm").onsubmit = function (e) {
       e.preventDefault();
+      const p1 = document.getElementById("newPwdInput").value;
+      const p2 = document.getElementById("newPwdConfirm").value;
+      if (p1 !== p2) {
+        toast("Passwords do not match.");
+        return;
+      }
       const btn = e.target.querySelector('button[type="submit"]');
       withBtnBusy(btn, "Updating...", async function () {
         try {
-          const res = await window.LEVMS_API.call("changePassword", {
-            newPassword: document.getElementById("newPwdInput").value
-          });
+          const res = await window.LEVMS_API.call("changePassword", { newPassword: p1 });
           closeModal();
           toast(res.message);
         } catch (err) {
@@ -607,7 +868,7 @@
         '  <div class="panel-header"><h2 class="panel-title">Call for Chapter Proposals</h2></div>',
         '  <div class="panel-body">',
         '    <p>No active public volumes are open for abstract submission yet.</p>',
-        '    <p class="muted">Volume Editors: Click <strong>Editor / Author Sign In</strong> above, then open <strong>Books &amp; Co-Editors</strong> to publish your first edited volume.</p>',
+        '    <p class="muted">Volume Editors: Click <strong>Editor / Author Sign In</strong> above, then open <strong>Books, Forms &amp; Team</strong> to publish your edited volume.</p>',
         '  </div>',
         '</div>'
       ].join("");
@@ -615,7 +876,8 @@
     }
 
     const opts = booksList.map(function (b) {
-      return '<option value="' + esc(b.bookCode) + '">' + esc(b.bookCode + " — " + b.title) + (b.abstractDeadline ? " (Abstract Due: " + esc(b.abstractDeadline) + ")" : "") + '</option>';
+      const sel = b.bookCode === state.selectedBookCode ? " selected" : "";
+      return '<option value="' + esc(b.bookCode) + '"' + sel + '>' + esc(b.bookCode + " — " + b.title) + (b.abstractDeadline ? " (Abstract Due: " + esc(b.abstractDeadline) + ")" : "") + '</option>';
     }).join("");
 
     container.innerHTML = [
@@ -628,14 +890,18 @@
       '        <div class="field"><label>Corresponding Author Full Name *</label><input type="text" id="subName" required></div>',
       '        <div class="field"><label>Corresponding Author Email *</label><input type="email" id="subEmail" required></div>',
       '        <div class="field"><label>Primary Institutional Affiliation *</label><input type="text" id="subAffil" required></div>',
-      '        <div class="field"><label>Co-Authors (Name, Affiliation, Email — semicolon-separated)</label><input type="text" id="subCoAuthors" placeholder="Dr. A. Smith (Durham, a.smith@...); ..."></div>',
+      '        <div class="field"><label>Co-Authors (Name, Affiliation, Email &mdash; semicolon-separated)</label><input type="text" id="subCoAuthors" placeholder="Dr. A. Smith (Durham, a.smith@...); ..."></div>',
       '      </div>',
       '      <div class="field"><label>Proposed Chapter Title *</label><input type="text" id="subTitle" required></div>',
-      '      <div class="field"><label>Chapter Abstract (250–500 words recommended) *</label><textarea id="subAbstract" rows="7" required></textarea></div>',
-      '      <div class="field"><label>Keywords (3–6 keywords, semicolon-separated)</label><input type="text" id="subKeywords"></div>',
+      '      <div class="field">',
+      '        <div class="flex-row" style="justify-content:space-between;"><label style="margin:0;">Chapter Abstract (250&ndash;500 words recommended) *</label><span class="muted" id="pubAbsWordCount">0 words</span></div>',
+      '        <textarea id="subAbstract" rows="7" required style="margin-top:0.3rem;"></textarea>',
+      '      </div>',
+      '      <div class="field"><label>Keywords (3&ndash;6 keywords, semicolon-separated)</label><input type="text" id="subKeywords"></div>',
+      '      <div id="customAbstractFieldsMount"></div>',
       '      <div class="subcard">',
       '        <label style="display:flex;gap:0.5rem;align-items:flex-start;cursor:pointer;">',
-      '          <input type="checkbox" id="subDeclOriginal" required style="margin-top:0.25rem;">',
+      '          <input type="checkbox" id="subDeclOriginal" required style="margin-top:0.25rem;width:auto;">',
       '          <span><strong>Originality Declaration:</strong> I confirm this proposal represents original scholarship not currently under review or published elsewhere, and all listed co-authors approve this submission.</span>',
       '        </label>',
       '      </div>',
@@ -645,126 +911,338 @@
       '</div>'
     ].join("\n");
 
-    document.getElementById("publicAbstractForm").onsubmit = async function (e) {
+    const renderCustomAbsFields = function () {
+      const chosenCode = document.getElementById("subBookCode").value;
+      const bk = booksList.find(function (x) { return x.bookCode === chosenCode; });
+      const schema = (bk && Array.isArray(bk.abstractFormSchema)) ? bk.abstractFormSchema : [];
+      const mount = document.getElementById("customAbstractFieldsMount");
+      if (!schema.length) {
+        mount.innerHTML = "";
+        return;
+      }
+      mount.innerHTML = '<div class="subcard"><strong>Additional Volume-Specific Fields</strong><div class="mt-1">' +
+        schema.map(function (f) {
+          const req = f.required ? " required" : "";
+          const reqMark = f.required ? " *" : "";
+          const fid = esc(f.id || f.label);
+          if (f.type === "textarea") {
+            return '<div class="field"><label>' + esc(f.label) + reqMark + '</label><textarea data-custom-abs-id="' + fid + '" data-custom-abs-label="' + esc(f.label) + '" rows="3"' + req + '></textarea></div>';
+          }
+          return '<div class="field"><label>' + esc(f.label) + reqMark + '</label><input type="text" data-custom-abs-id="' + fid + '" data-custom-abs-label="' + esc(f.label) + '"' + req + '></div>';
+        }).join("") + '</div></div>';
+    };
+
+    document.getElementById("subBookCode").onchange = renderCustomAbsFields;
+    renderCustomAbsFields();
+
+    document.getElementById("subAbstract").oninput = function (e) {
+      document.getElementById("pubAbsWordCount").textContent = countWords(e.target.value) + " words";
+    };
+
+    document.getElementById("publicAbstractForm").onsubmit = function (e) {
       e.preventDefault();
       const btn = document.getElementById("subAbsBtn");
-      btn.disabled = true;
-      try {
-        const res = await window.LEVMS_API.call("submitAbstract", {
-          bookCode: document.getElementById("subBookCode").value,
-          correspondingName: document.getElementById("subName").value,
-          correspondingEmail: document.getElementById("subEmail").value,
-          affiliation: document.getElementById("subAffil").value,
-          coAuthors: document.getElementById("subCoAuthors").value,
-          chapterTitle: document.getElementById("subTitle").value,
-          abstractText: document.getElementById("subAbstract").value,
-          keywords: document.getElementById("subKeywords").value,
-          declarations: { originalityConfirmed: true }
-        });
-        e.target.reset();
-        toast("Abstract submitted! Reference ID: " + res.submissionId + (res.emailWarning ? " (" + res.emailWarning + ")" : ""), 7000);
-      } catch (err) {
-        toast(err.message, 6000);
-      } finally {
-        btn.disabled = false;
-      }
+      withBtnBusy(btn, "Submitting abstract...", async function () {
+        try {
+          const customFields = {};
+          Array.from(document.querySelectorAll("[data-custom-abs-id]")).forEach(function (el) {
+            const label = el.getAttribute("data-custom-abs-label") || el.getAttribute("data-custom-abs-id");
+            if (el.value.trim()) customFields[label] = el.value.trim();
+          });
+          const res = await window.LEVMS_API.call("submitAbstract", {
+            bookCode: document.getElementById("subBookCode").value,
+            correspondingName: document.getElementById("subName").value,
+            correspondingEmail: document.getElementById("subEmail").value,
+            affiliation: document.getElementById("subAffil").value,
+            coAuthors: document.getElementById("subCoAuthors").value,
+            chapterTitle: document.getElementById("subTitle").value,
+            abstractText: document.getElementById("subAbstract").value,
+            keywords: document.getElementById("subKeywords").value,
+            customFields: customFields,
+            declarations: { originalityConfirmed: true }
+          });
+          e.target.reset();
+          document.getElementById("pubAbsWordCount").textContent = "0 words";
+          toast("Abstract submitted! Reference ID: " + res.submissionId + (res.emailWarning ? " (" + res.emailWarning + ")" : ""), 7000);
+        } catch (err) {
+          toast(err.message, 6000);
+        }
+      });
     };
   }
 
-  // ---- 3. ABSTRACTS, EXCEL IMPORTER & TWO-TIER SCREENING ----
-  function renderAbstractsView(container) {
-    const importBtnHtml = isAdminOrLead()
-      ? '<button class="btn btn-primary" id="openDirectInviteFromAbsBtn">+ Direct Invite Chapter</button> <button class="btn" id="openExcelImportBtn">Import Excel (.xlsx) Abstracts</button>'
-      : '';
-
+  // ---- 3. ABSTRACTS, KPI STRIP, DUPLICATE CLEANUP & TWO-COLUMN TRIAGE ----
+  function getFilteredSortedAbstracts() {
     const q = (state.absSearch || "").toLowerCase().trim();
     const stFilter = state.absStatusFilter || "ALL";
-    const filtered = state.abstracts.filter(function (a) {
+    const list = state.abstracts.filter(function (a) {
       if (stFilter !== "ALL" && a.status !== stFilter) return false;
       if (!q) return true;
-      const hay = [a.submissionId, a.chapterTitle, a.correspondingName, a.correspondingEmail, a.keywords].join(" ").toLowerCase();
+      const hay = [a.submissionId, a.chapterTitle, a.correspondingName, a.correspondingEmail, a.affiliation, a.keywords, a.leadDecision].join(" ").toLowerCase();
       return hay.indexOf(q) !== -1;
     });
 
-    const rowsHtml = filtered.length === 0
-      ? '<tr><td colspan="6" class="muted">No abstracts match the current filter.</td></tr>'
-      : filtered.map(function (a) {
-          const origIdx = state.abstracts.indexOf(a);
-          const coiBadge = a.hasConflict ? ' <span class="badge badge-red">COI Lock</span>' : '';
-          const recCount = (a.coEditorReviews || []).length;
-          return [
-            '<tr>',
-            '  <td class="mono"><strong>' + esc(a.submissionId) + '</strong><br><span class="muted">' + esc(a.bookCode) + '</span></td>',
-            '  <td><strong>' + esc(a.chapterTitle) + '</strong>' + coiBadge + '<br><span class="muted">' + esc(a.keywords || "") + '</span></td>',
-            '  <td>' + esc(a.correspondingName) + '<br><span class="mono muted">' + esc(a.correspondingEmail) + '</span></td>',
-            '  <td>' + statusBadge(a.status) + '</td>',
-            '  <td>' + (a.myBookRole === "AUTHOR" ? statusBadge(a.leadDecision) : ('<span class="muted">' + recCount + ' screen(s)</span><br>' + statusBadge(a.leadDecision))) + '</td>',
-            '  <td><button class="btn btn-primary btn-sm" data-abs-idx="' + origIdx + '">' + (a.myBookRole === "AUTHOR" ? "View Details" : "Screen / Decide") + '</button></td>',
-            '</tr>'
-          ].join("");
-        }).join("");
+    const sortKey = state.absSort.key || "submissionId";
+    const dir = state.absSort.dir === "desc" ? -1 : 1;
+    list.sort(function (a, b) {
+      return naturalCompare(a[sortKey], b[sortKey]) * dir;
+    });
+    return list;
+  }
+
+  function renderAbstractsView(container) {
+    const counts = {
+      ALL: state.abstracts.length,
+      ABSTRACT_SUBMITTED: 0,
+      UNDER_TRIAGE: 0,
+      INVITED_FULL_CHAPTER: 0,
+      INVITATION_WITHDRAWN: 0,
+      ABSTRACT_REJECTED: 0
+    };
+    state.abstracts.forEach(function (a) {
+      if (counts[a.status] !== undefined) counts[a.status]++;
+    });
+
+    const dupInfo = detectClientDuplicateSet(state.abstracts);
+    const dupBannerHtml = (dupInfo.extraRows > 0 && isAdminOrLead())
+      ? [
+          '<div class="alert-warning-bar">',
+          '  <div><strong>Duplicate Abstracts Detected:</strong> Found <strong>' + dupInfo.extraRows + ' duplicate row(s)</strong> sharing the same Submission ID in this view. Your decided/invited records are safe.</div>',
+          '  <button class="btn btn-primary btn-sm" id="openDupCleanupBtn">Review &amp; Clean Duplicates</button>',
+          '</div>'
+        ].join("")
+      : "";
+
+    const actionBtnsHtml = [
+      isAdminOrLead() ? '<button class="btn btn-primary" id="openDirectInviteFromAbsBtn">+ Direct Invite</button>' : '',
+      isAdminOrLead() ? '<button class="btn" id="openExcelImportBtn">Import .xlsx</button>' : '',
+      state.abstracts.length > 0 ? '<button class="btn" id="exportAbstractsBtn">Export .xlsx</button>' : ''
+    ].join(" ");
+
+    const stFilter = state.absStatusFilter || "ALL";
+    const kpis = [
+      { key: "ALL", label: "Total Shown", value: counts.ALL, cls: "kpi-slate" },
+      { key: "ABSTRACT_SUBMITTED", label: "Pending", value: counts.ABSTRACT_SUBMITTED, cls: "kpi-amber" },
+      { key: "UNDER_TRIAGE", label: "Under Triage", value: counts.UNDER_TRIAGE, cls: "kpi-blue" },
+      { key: "INVITED_FULL_CHAPTER", label: "Invited", value: counts.INVITED_FULL_CHAPTER, cls: "kpi-green" },
+      { key: "ABSTRACT_REJECTED", label: "Rejected", value: counts.ABSTRACT_REJECTED, cls: "kpi-red" },
+      { key: "INVITATION_WITHDRAWN", label: "Withdrawn", value: counts.INVITATION_WITHDRAWN, cls: "kpi-slate" }
+    ];
+
+    const kpiHtml = '<div class="kpi-strip">' + kpis.map(function (k) {
+      const act = stFilter === k.key ? " active" : "";
+      return '<button type="button" class="kpi-card ' + k.cls + act + '" data-abs-kpi="' + k.key + '"><span class="kpi-value">' + k.value + '</span><span class="kpi-label">' + k.label + '</span></button>';
+    }).join("") + '</div>';
+
+    const sortArrow = function (k) {
+      if (state.absSort.key !== k) return "";
+      return state.absSort.dir === "asc" ? " &uarr;" : " &darr;";
+    };
 
     container.innerHTML = [
       '<div class="panel">',
       '  <div class="panel-header">',
       '    <h2 class="panel-title">Chapter Abstracts &amp; Two-Tier Screening</h2>',
-      '    <div class="flex-row">' + importBtnHtml + '</div>',
+      '    <div class="flex-row">' + actionBtnsHtml + '</div>',
       '  </div>',
       '  <div class="panel-body">',
-      '    <div class="callout">',
-      '      <strong>Workflow Guide:</strong> <em>Co-Editors</em> record screening recommendations. <em>Lead Editors</em> inspect all recommendations side-by-side, preview the decision email, and dispatch invitations.',
-      '    </div>',
+      dupBannerHtml,
+      kpiHtml,
       '    <div class="filter-bar">',
-      '      <input type="search" id="absSearchInput" placeholder="Search ID, title, author, or keyword..." value="' + esc(state.absSearch || "") + '">',
+      '      <input type="search" id="absSearchInput" placeholder="Search ID, title, author, affiliation, or decision..." value="' + esc(state.absSearch || "") + '">',
       '      <div class="flex-row">',
-      '        <span class="muted">Status:</span>',
+      '        <span class="muted" id="absMatchCount"></span>',
       '        <select id="absStatusSelect" style="width:auto;">',
-      '          <option value="ALL"' + (stFilter === "ALL" ? " selected" : "") + '>All (' + state.abstracts.length + ')</option>',
-      '          <option value="ABSTRACT_SUBMITTED"' + (stFilter === "ABSTRACT_SUBMITTED" ? " selected" : "") + '>Submitted</option>',
-      '          <option value="UNDER_TRIAGE"' + (stFilter === "UNDER_TRIAGE" ? " selected" : "") + '>Under Triage</option>',
-      '          <option value="INVITED_FULL_CHAPTER"' + (stFilter === "INVITED_FULL_CHAPTER" ? " selected" : "") + '>Invited Full Chapter</option>',
-      '          <option value="INVITATION_WITHDRAWN"' + (stFilter === "INVITATION_WITHDRAWN" ? " selected" : "") + '>Invitation Withdrawn</option>',
-      '          <option value="ABSTRACT_REJECTED"' + (stFilter === "ABSTRACT_REJECTED" ? " selected" : "") + '>Rejected</option>',
+      '          <option value="ALL"' + (stFilter === "ALL" ? " selected" : "") + '>All Statuses (' + counts.ALL + ')</option>',
+      '          <option value="ABSTRACT_SUBMITTED"' + (stFilter === "ABSTRACT_SUBMITTED" ? " selected" : "") + '>Pending (' + counts.ABSTRACT_SUBMITTED + ')</option>',
+      '          <option value="UNDER_TRIAGE"' + (stFilter === "UNDER_TRIAGE" ? " selected" : "") + '>Under Triage (' + counts.UNDER_TRIAGE + ')</option>',
+      '          <option value="INVITED_FULL_CHAPTER"' + (stFilter === "INVITED_FULL_CHAPTER" ? " selected" : "") + '>Invited Full Chapter (' + counts.INVITED_FULL_CHAPTER + ')</option>',
+      '          <option value="INVITATION_WITHDRAWN"' + (stFilter === "INVITATION_WITHDRAWN" ? " selected" : "") + '>Withdrawn (' + counts.INVITATION_WITHDRAWN + ')</option>',
+      '          <option value="ABSTRACT_REJECTED"' + (stFilter === "ABSTRACT_REJECTED" ? " selected" : "") + '>Rejected (' + counts.ABSTRACT_REJECTED + ')</option>',
       '        </select>',
       '      </div>',
       '    </div>',
       '    <div class="table-wrap">',
       '      <table class="data-table">',
-      '        <thead><tr><th>ID / Volume</th><th>Chapter Title &amp; Keywords</th><th>Corresponding Author</th><th>Status</th><th>Decision</th><th>Action</th></tr></thead>',
-      '        <tbody>' + rowsHtml + '</tbody>',
+      '        <thead><tr>',
+      '          <th class="sortable-th" data-abs-sort="submissionId">ID / Vol' + sortArrow("submissionId") + '</th>',
+      '          <th class="sortable-th" data-abs-sort="chapterTitle">Chapter Title' + sortArrow("chapterTitle") + '</th>',
+      '          <th class="sortable-th" data-abs-sort="correspondingName">Corresponding Author' + sortArrow("correspondingName") + '</th>',
+      '          <th class="sortable-th" data-abs-sort="status">Status' + sortArrow("status") + '</th>',
+      '          <th class="sortable-th" data-abs-sort="leadDecision">Decision' + sortArrow("leadDecision") + '</th>',
+      '          <th>Action</th>',
+      '        </tr></thead>',
+      '        <tbody id="absTableBody"></tbody>',
       '      </table>',
       '    </div>',
       '  </div>',
       '</div>'
     ].join("\n");
 
+    renderAbstractsTableRowsOnly(dupInfo.dupKeys);
+
+    const dupBtn = document.getElementById("openDupCleanupBtn");
+    if (dupBtn) dupBtn.onclick = openDuplicateCleanupModal;
     const impBtn = document.getElementById("openExcelImportBtn");
     if (impBtn) impBtn.onclick = openExcelImporterModal;
     const dirAbsBtn = document.getElementById("openDirectInviteFromAbsBtn");
     if (dirAbsBtn) dirAbsBtn.onclick = openDirectInviteModal;
+    const expAbsBtn = document.getElementById("exportAbstractsBtn");
+    if (expAbsBtn) {
+      expAbsBtn.onclick = function () {
+        try {
+          window.LEVMS_EXCEL.exportAbstractsToXlsx(getFilteredSortedAbstracts(), state.selectedBookCode);
+          toast("Exported abstracts to Excel (.xlsx).");
+        } catch (err) { toast(err.message); }
+      };
+    }
 
+    Array.from(container.querySelectorAll("[data-abs-kpi]")).forEach(function (btn) {
+      btn.onclick = function () {
+        const nextKey = btn.getAttribute("data-abs-kpi");
+        state.absStatusFilter = (state.absStatusFilter === nextKey && nextKey !== "ALL") ? "ALL" : nextKey;
+        renderAbstractsView(container);
+      };
+    });
+
+    Array.from(container.querySelectorAll("[data-abs-sort]")).forEach(function (th) {
+      th.onclick = function () {
+        const key = th.getAttribute("data-abs-sort");
+        if (state.absSort.key === key) {
+          state.absSort.dir = state.absSort.dir === "asc" ? "desc" : "asc";
+        } else {
+          state.absSort = { key: key, dir: "asc" };
+        }
+        renderAbstractsView(container);
+      };
+    });
+
+    // Non-flickering search: only updates table body, never loses input focus!
     document.getElementById("absSearchInput").oninput = function (e) {
       state.absSearch = e.target.value;
-      renderAbstractsView(container);
-      const input = document.getElementById("absSearchInput");
-      input.focus();
-      input.setSelectionRange(input.value.length, input.value.length);
+      renderAbstractsTableRowsOnly(dupInfo.dupKeys);
     };
     document.getElementById("absStatusSelect").onchange = function (e) {
       state.absStatusFilter = e.target.value;
       renderAbstractsView(container);
     };
+  }
 
-    Array.from(container.querySelectorAll("[data-abs-idx]")).forEach(function (btn) {
+  function renderAbstractsTableRowsOnly(dupKeys) {
+    const tbody = document.getElementById("absTableBody");
+    const countEl = document.getElementById("absMatchCount");
+    if (!tbody) return;
+    const filtered = getFilteredSortedAbstracts();
+    if (countEl) countEl.textContent = "Showing " + filtered.length + " of " + state.abstracts.length;
+
+    if (filtered.length === 0) {
+      tbody.innerHTML = '<tr><td colspan="6" class="muted">No abstracts match the current filter.</td></tr>';
+      return;
+    }
+
+    tbody.innerHTML = filtered.map(function (a, fIdx) {
+      const k = String(a.bookCode || "").toUpperCase() + "::" + String(a.submissionId || "").toUpperCase();
+      const isDup = Boolean(dupKeys && dupKeys[k]);
+      const coiBadge = a.hasConflict ? ' <span class="badge badge-red">COI Lock</span>' : '';
+      const dupBadge = isDup ? ' <span class="badge badge-amber" title="Duplicate Submission ID">Duplicate</span>' : '';
+      const methBadge = (a.customFields && a.customFields.MethodologyType)
+        ? ' <span class="badge badge-outline">' + esc(a.customFields.MethodologyType) + '</span>'
+        : '';
+      const recCount = (a.coEditorReviews || []).length;
+      let rowCls = "";
+      if (isDup) rowCls = "row-dup-flag";
+      else if (a.status === "INVITED_FULL_CHAPTER") rowCls = "row-invited";
+      else if (a.status === "ABSTRACT_REJECTED") rowCls = "row-rejected";
+
+      return [
+        '<tr class="' + rowCls + '">',
+        '  <td class="mono"><strong>' + esc(a.submissionId) + '</strong><br><span class="muted">' + esc(a.bookCode) + '</span></td>',
+        '  <td><strong>' + esc(a.chapterTitle) + '</strong>' + coiBadge + dupBadge + '<div style="margin-top:0.2rem;">' + methBadge + (a.keywords ? ' <span class="muted">' + esc(a.keywords) + '</span>' : '') + '</div></td>',
+        '  <td><strong>' + esc(a.correspondingName) + '</strong><br><span class="mono muted">' + esc(a.correspondingEmail) + '</span>' + (a.affiliation ? '<br><span class="muted" style="font-size:0.78rem;">' + esc(a.affiliation) + '</span>' : '') + '</td>',
+        '  <td>' + statusBadge(a.status) + '</td>',
+        '  <td>' + (a.myBookRole === "AUTHOR" ? statusBadge(a.leadDecision) : (recCount > 0 ? '<span class="muted">' + recCount + ' screen(s)</span><br>' : '') + statusBadge(a.leadDecision)) + '</td>',
+        '  <td><button class="btn btn-primary btn-sm" data-abs-filtered-idx="' + fIdx + '">' + (a.myBookRole === "AUTHOR" ? "View" : "Screen / Decide") + '</button></td>',
+        '</tr>'
+      ].join("");
+    }).join("");
+
+    Array.from(tbody.querySelectorAll("[data-abs-filtered-idx]")).forEach(function (btn) {
       btn.onclick = function () {
-        openAbstractTriageModal(state.abstracts[Number(btn.getAttribute("data-abs-idx"))]);
+        const idx = Number(btn.getAttribute("data-abs-filtered-idx"));
+        openAbstractTriageModal(filtered, idx);
       };
     });
   }
 
+  async function openDuplicateCleanupModal() {
+    openModal("Safe Duplicate Abstract Scanner &amp; Cleanup", '<div class="subcard"><span class="inline-spinner"></span> Scanning live Google Sheet for duplicate abstract rows...</div>', { wide: true });
+    try {
+      const res = await window.LEVMS_API.call("previewDuplicateAbstracts", { bookCode: state.selectedBookCode });
+      if (res.totalDuplicateRows === 0) {
+        openModal("Safe Duplicate Abstract Scanner &amp; Cleanup", '<div class="callout"><strong>All clear!</strong> Zero duplicate abstract rows found in your active Google Sheet.</div>');
+        return;
+      }
+
+      const rowsHtml = res.groups.map(function (g) {
+        const keepDesc = '<span class="badge badge-green">KEEP Row ' + g.keep.rowIndex + '</span> ' +
+          statusBadge(g.keep.leadDecision) +
+          (g.keep.linkedManuscriptId ? ' <span class="badge badge-blue">Linked: ' + esc(g.keep.linkedManuscriptId) + '</span>' : '');
+        const dupDesc = g.duplicates.map(function (d) {
+          return (d.safeToDelete
+            ? '<span class="badge badge-amber">REMOVE Row ' + d.rowIndex + ' (Untouched)</span>'
+            : '<span class="badge badge-red">SKIP Row ' + d.rowIndex + ' (Has activity &mdash; manual review)</span>') +
+            ' <span class="mono muted">' + esc(d.abstractId) + '</span>';
+        }).join("<br>");
+        return '<tr><td class="mono"><strong>' + esc(g.submissionId) + '</strong><br><span class="muted">' + esc(g.bookCode) + '</span></td>' +
+          '<td><strong>' + esc(g.chapterTitle) + '</strong><br><span class="muted">' + esc(g.correspondingName) + '</span></td>' +
+          '<td>' + keepDesc + '</td><td>' + dupDesc + '</td></tr>';
+      }).join("");
+
+      openModal("Safe Duplicate Abstract Cleanup Preview", [
+        '<div class="callout">',
+        '  <strong>Safety Guarantee:</strong> This tool <em>always keeps</em> rows with decisions, co-editor screenings, comments, or linked manuscripts. ',
+        '  Only completely untouched duplicate copies (<code>PENDING</code>, no reviews, no manuscript link) are eligible for removal.',
+        '</div>',
+        '<div class="kpi-strip">',
+        '  <div class="kpi-card kpi-blue"><span class="kpi-value">' + res.groups.length + '</span><span class="kpi-label">Duplicate Groups</span></div>',
+        '  <div class="kpi-card kpi-amber"><span class="kpi-value">' + res.safeToDeleteCount + '</span><span class="kpi-label">Safe Untouched to Delete</span></div>',
+        '  <div class="kpi-card kpi-red"><span class="kpi-value">' + res.manualReviewCount + '</span><span class="kpi-label">Protected (Manual Only)</span></div>',
+        '</div>',
+        '<div class="table-wrap mb-1" style="max-height:46vh;overflow-y:auto;">',
+        '  <table class="data-table"><thead><tr><th>ID</th><th>Chapter &amp; Author</th><th>Record Kept</th><th>Duplicate Row(s)</th></tr></thead><tbody>' + rowsHtml + '</tbody></table>',
+        '</div>',
+        '<div class="flex-row" style="justify-content:space-between;">',
+        res.safeToDeleteCount > 0
+          ? '  <button class="btn btn-danger-solid" id="confirmCleanDupsBtn">Remove ' + res.safeToDeleteCount + ' Untouched Duplicate Row(s) Safely</button>'
+          : '  <span class="muted">No untouched duplicate rows eligible for automatic deletion.</span>',
+        '  <button class="btn" id="cancelCleanDupsBtn">Cancel</button>',
+        '</div>'
+      ].join(""), { wide: true });
+
+      document.getElementById("cancelCleanDupsBtn").onclick = closeModal;
+      const confirmBtn = document.getElementById("confirmCleanDupsBtn");
+      if (confirmBtn) {
+        confirmBtn.onclick = function () {
+          withBtnBusy(confirmBtn, "Cleaning duplicates...", async function () {
+            try {
+              const cleanRes = await window.LEVMS_API.call("cleanupDuplicateAbstracts", { bookCode: state.selectedBookCode });
+              closeModal();
+              await refreshAuthenticatedData();
+              toast("Removed " + cleanRes.deletedCount + " untouched duplicate row(s). Database is clean!", 7000);
+            } catch (err) {
+              toast(err.message, 6500);
+            }
+          });
+        };
+      }
+    } catch (err) {
+      openModal("Duplicate Scanner Error", '<div class="coi-banner">' + esc(err.message) + '</div>');
+    }
+  }
+
   function openExcelImporterModal() {
     if (!state.books.length) {
-      toast("Please create an Edited Volume under 'Books & Co-Editors' before importing abstracts.");
+      toast("Please create an Edited Volume under 'Books, Forms & Team' before importing abstracts.");
       return;
     }
     const bookOpts = state.books.map(function (b) {
@@ -772,26 +1250,30 @@
       return '<option value="' + esc(b.bookCode) + '"' + sel + '>' + esc(b.bookCode + " — " + b.title) + '</option>';
     }).join("");
 
-    openModal("Batch Import Abstracts from Excel (.xlsx) — Approach B", [
+    openModal("Batch Import Abstracts from Excel (.xlsx) &mdash; Duplicate-Safe", [
       '<div class="callout">',
-      '  <strong>Standardized Template Coordination:</strong> Use <a href="./templates/LEVMS_Abstract_Import_Template.xlsx" download style="color:#000;font-weight:700;">LEVMS_Abstract_Import_Template.xlsx</a>. Anchor columns (<code>CorrespondingName</code>, <code>CorrespondingEmail</code>, <code>ChapterTitle</code>, <code>AbstractText</code>, etc.) map automatically; any extra columns are preserved inside <code>CustomFields</code>!',
+      '  <strong>Smart Duplicate Guard:</strong> Rows whose <code>SubmissionID</code> or <code>Email + Title</code> already exist in the selected volume are automatically detected and skipped—both here and on the server. ',
+      '  Template: <a href="./templates/LEVMS_Abstract_Import_Template.xlsx" download style="font-weight:700;">LEVMS_Abstract_Import_Template.xlsx</a>.',
       '</div>',
       '<div class="form-grid">',
       '  <div class="field"><label>Target Edited Volume</label><select id="impBookCode">' + bookOpts + '</select></div>',
       '  <div class="field"><label>Select .xlsx File</label><input type="file" id="impExcelFile" accept=".xlsx,.xls"></div>',
       '</div>',
       '<div id="excelPreviewArea" class="mt-1"></div>'
-    ].join(""));
+    ].join(""), { wide: true });
 
-    document.getElementById("impExcelFile").onchange = async function (e) {
-      const file = e.target.files[0];
+    const runPreview = async function () {
+      const fileEl = document.getElementById("impExcelFile");
+      const file = fileEl && fileEl.files && fileEl.files[0];
       const previewEl = document.getElementById("excelPreviewArea");
       if (!file) return;
+      const targetBook = document.getElementById("impBookCode").value;
+      const existingInBook = state.abstracts.filter(function (a) { return String(a.bookCode).toUpperCase() === String(targetBook).toUpperCase(); });
       try {
-        const parsed = await window.LEVMS_EXCEL.parseExcelFile(file);
+        const parsed = await window.LEVMS_EXCEL.parseExcelFile(file, existingInBook);
         state.excelPreview = parsed;
 
-        const sampleRows = parsed.validRows.slice(0, 8).map(function (r) {
+        const sampleRows = parsed.validRows.slice(0, 10).map(function (r) {
           const extraKeys = Object.keys(r.customFields || {});
           return '<tr><td class="mono">' + esc(r.submissionId || "(Auto)") + '</td><td>' + esc(r.correspondingName) + '<br><span class="mono muted">' + esc(r.correspondingEmail) + '</span></td><td><strong>' + esc(r.chapterTitle) + '</strong></td><td class="mono">' + esc(extraKeys.join(", ") || "—") + '</td></tr>';
         }).join("");
@@ -799,168 +1281,252 @@
         previewEl.innerHTML = [
           '<div class="subcard">',
           '  <strong>Worksheet Read:</strong> <code>' + esc(parsed.sheetName) + '</code> &mdash; ',
-          '  <span class="badge badge-inverted">' + parsed.validRows.length + ' Valid Row(s)</span> ',
-          '  <span class="badge">' + parsed.skippedRows.length + ' Skipped Row(s)</span>',
+          '  <span class="badge badge-green">' + parsed.validRows.length + ' New Row(s) Ready</span> ',
+          '  <span class="badge badge-amber">' + parsed.duplicateRows.length + ' Already in Volume (Will Skip)</span> ',
+          '  <span class="badge">' + parsed.skippedRows.length + ' Invalid Row(s)</span>',
           '</div>',
           parsed.validRows.length > 0
             ? '<div class="table-wrap mb-1"><table class="data-table"><thead><tr><th>ID</th><th>Author</th><th>Chapter Title</th><th>Custom Columns</th></tr></thead><tbody>' + sampleRows + '</tbody></table></div>' +
-              '<button class="btn btn-primary" id="confirmExcelImportBtn">Import All ' + parsed.validRows.length + ' Valid Abstracts Now</button>'
-            : '<p class="muted">No valid rows detected. Check that CorrespondingEmail, ChapterTitle, and AbstractText are filled in.</p>'
+              '<button class="btn btn-primary" id="confirmExcelImportBtn">Import ' + parsed.validRows.length + ' New Abstract(s) Now (Fast Batch Write)</button>'
+            : '<p class="muted">No new unique rows to import for ' + esc(targetBook) + '.</p>'
         ].join("");
 
         const confirmBtn = document.getElementById("confirmExcelImportBtn");
         if (confirmBtn) {
-          confirmBtn.onclick = async function () {
-            confirmBtn.disabled = true;
-            try {
-              const targetBook = document.getElementById("impBookCode").value;
-              const res = await window.LEVMS_API.call("batchImportAbstracts", {
-                bookCode: targetBook,
-                rows: parsed.validRows
-              });
-              state.selectedBookCode = targetBook;
-              closeModal();
-              await loadTabContent("abstracts");
-              renderAll();
-              toast("Imported " + res.importedCount + " abstract(s) into " + targetBook + ".");
-            } catch (err) {
-              toast(err.message, 6000);
-              confirmBtn.disabled = false;
-            }
+          confirmBtn.onclick = function () {
+            withBtnBusy(confirmBtn, "Importing batch...", async function () {
+              try {
+                const res = await window.LEVMS_API.call("batchImportAbstracts", {
+                  bookCode: targetBook,
+                  rows: parsed.validRows
+                });
+                state.selectedBookCode = targetBook;
+                closeModal();
+                await loadTabContent("abstracts");
+                renderAll();
+                toast("Imported " + res.importedCount + " new abstract(s) into " + targetBook + (res.duplicateCount ? " (skipped " + res.duplicateCount + " duplicate(s))." : "."), 6500);
+              } catch (err) {
+                toast(err.message, 6500);
+              }
+            });
           };
         }
       } catch (err) {
         previewEl.innerHTML = '<div class="callout">' + esc(err.message) + '</div>';
       }
     };
+
+    document.getElementById("impExcelFile").onchange = runPreview;
+    document.getElementById("impBookCode").onchange = runPreview;
   }
 
-  function openAbstractTriageModal(a) {
+  function openAbstractTriageModal(filteredList, currentIndex) {
+    const a = filteredList[currentIndex];
+    if (!a) return;
+
+    const absWordCount = countWords(a.abstractText);
     const customPairs = Object.keys(a.customFields || {}).map(function (k) {
-      return '<span class="badge">' + esc(k) + ': ' + esc(a.customFields[k]) + '</span>';
+      return '<span class="badge badge-blue">' + esc(k) + ': ' + esc(a.customFields[k]) + '</span>';
     }).join(" ");
 
-    let editorialHtml = "";
+    const hasPrev = currentIndex > 0;
+    const hasNext = currentIndex < filteredList.length - 1;
+    const navHtml = [
+      '<button type="button" class="btn btn-sm" id="triagePrevBtn"' + (hasPrev ? '' : ' disabled') + '>&larr; Prev</button>',
+      '<span class="muted" style="font-size:0.78rem;">' + (currentIndex + 1) + ' / ' + filteredList.length + '</span>',
+      '<button type="button" class="btn btn-sm" id="triageNextBtn"' + (hasNext ? '' : ' disabled') + '>Next &rarr;</button>'
+    ].join("");
+
+    const leftColumnHtml = [
+      '<div>',
+      '  <div class="subcard">',
+      '    <div class="flex-row" style="justify-content:space-between;align-items:flex-start;">',
+      '      <div>',
+      '        <strong>' + esc(a.correspondingName) + '</strong> ' + statusBadge(a.status) + '<br>',
+      '        <span class="mono muted">' + esc(a.correspondingEmail) + '</span>' + (a.affiliation ? ' &middot; <span class="muted">' + esc(a.affiliation) + '</span>' : ''),
+      '      </div>',
+      '      <button type="button" class="btn btn-sm" id="copyAuthorEmailBtn">Copy Email</button>',
+      '    </div>',
+      a.coAuthors ? '<div class="mt-1" style="font-size:0.86rem;"><strong>Co-Authors:</strong> ' + esc(a.coAuthors) + '</div>' : '',
+      '    <div class="flex-row mt-1">' + customPairs + ' <span class="badge">' + absWordCount.toLocaleString() + ' words</span>' + (a.keywords ? ' <span class="muted">Keywords: ' + esc(a.keywords) + '</span>' : '') + '</div>',
+      '  </div>',
+      '  <div class="abstract-reader">' + renderStructuredAbstractHtml(a.abstractText) + '</div>',
+      '</div>'
+    ].join("");
+
+    let rightColumnHtml = "";
 
     if (a.hasConflict) {
-      editorialHtml = '<div class="coi-banner">AUTHOR CONFLICT OF INTEREST LOCK: You are listed as an author/co-author on this chapter. Screening deliberations and decision controls are hidden.</div>';
+      rightColumnHtml = '<div class="coi-banner">AUTHOR CONFLICT OF INTEREST LOCK: You are listed as an author/co-author on this chapter. Screening deliberations and decision controls are hidden.</div>';
     } else if (a.myBookRole === "CO_EDITOR" || a.myBookRole === "LEAD_EDITOR") {
       const existingScreenings = (a.coEditorReviews || []).length === 0
-        ? '<p class="muted">No Co-Editor screening recommendations recorded yet.</p>'
-        : '<div class="table-wrap mb-1"><table class="data-table"><thead><tr><th>Editor</th><th>Recommendation</th><th>Framing / Screening Notes</th></tr></thead><tbody>' +
+        ? '<p class="muted" style="margin:0.3rem 0;">No Co-Editor screening recommendations recorded yet.</p>'
+        : '<div class="table-wrap mb-1"><table class="data-table"><thead><tr><th>Editor</th><th>Rec.</th><th>Notes</th></tr></thead><tbody>' +
           a.coEditorReviews.map(function (r) {
-            return '<tr><td>' + esc(r.reviewerName) + '</td><td><span class="badge">' + esc(r.recommendation) + '</span></td><td>' + esc(r.comment || "—") + '</td></tr>';
+            return '<tr><td>' + esc(r.reviewerName) + '</td><td>' + statusBadge(r.recommendation) + '</td><td>' + esc(r.comment || "—") + '</td></tr>';
           }).join("") + '</tbody></table></div>';
 
-      const coEditorForm = [
-        '<div class="subcard">',
-        '  <strong>Step A: Record Co-Editor Screening Recommendation</strong>',
-        '  <div class="form-grid mt-1">',
-        '    <div class="field"><label>Screening Recommendation</label>',
-        '      <select id="coEdRecSelect">',
-        '        <option value="RECOMMEND_INVITE">RECOMMEND INVITE (FULL CHAPTER)</option>',
-        '        <option value="RECOMMEND_INVITE_FRAMING">RECOMMEND INVITE WITH FRAMING SUGGESTIONS</option>',
-        '        <option value="RECOMMEND_REJECT">RECOMMEND REJECT</option>',
-        '      </select>',
-        '    </div>',
+      const coEditorInner = [
+        '  <div class="field mt-1"><label>Screening Recommendation</label>',
+        '    <select id="coEdRecSelect">',
+        '      <option value="RECOMMEND_INVITE">RECOMMEND INVITE (FULL CHAPTER)</option>',
+        '      <option value="RECOMMEND_INVITE_FRAMING">RECOMMEND INVITE WITH FRAMING SUGGESTIONS</option>',
+        '      <option value="RECOMMEND_REJECT">RECOMMEND REJECT</option>',
+        '    </select>',
         '  </div>',
-        '  <div class="field"><label>Screening Rationale / Framing Suggestions for Author</label><textarea id="coEdRecComment" placeholder="Note strengths, fit with volume, or specific framing adjustments needed..."></textarea></div>',
-        '  <button type="button" class="btn" id="saveCoEdRecBtn">Save Screening Recommendation</button>',
-        '</div>'
+        '  <div class="field"><label>Screening Rationale / Framing Notes</label><textarea id="coEdRecComment" rows="3" placeholder="Strengths, fit with volume, or framing adjustments..."></textarea></div>',
+        '  <button type="button" class="btn" id="saveCoEdRecBtn">Save Screening Recommendation</button>'
       ].join("");
 
+      const coEditorBlock = a.myBookRole === "LEAD_EDITOR"
+        ? '<details class="subcard"><summary style="cursor:pointer;font-weight:700;font-size:0.86rem;">Co-Editor Screenings (' + (a.coEditorReviews || []).length + ') &amp; Notes</summary><div class="mt-1">' + existingScreenings + coEditorInner + '</div></details>'
+        : '<div class="subcard"><strong>Co-Editor Screening Recommendation</strong>' + existingScreenings + coEditorInner + '</div>';
+
+      const alreadyDecided = a.leadDecision && a.leadDecision !== "PENDING";
+      const initialChoice = alreadyDecided ? a.leadDecision : "";
       const hasCoAuthorMail = extractEmailsJs(a.coAuthors).length > 0;
       const canWithdrawAbsInvite = (a.myBookRole === "LEAD_EDITOR" && a.status === "INVITED_FULL_CHAPTER");
+
       const leadDecisionForm = a.myBookRole === "LEAD_EDITOR"
         ? [
-            '<div class="subcard" style="border-width:2px;">',
-            '  <strong>Step B: Lead Editor Final Decision &amp; Semi-Automated Email Dispatch</strong>',
-            '  <div class="field mt-1"><label>Final Editorial Decision</label>',
-            '    <select id="leadDecSelect">',
-            '      <option value="INVITED"' + (a.leadDecision === "INVITED" ? " selected" : "") + '>INVITE FULL CHAPTER</option>',
-            '      <option value="INVITED_WITH_FRAMING"' + (a.leadDecision === "INVITED_WITH_FRAMING" ? " selected" : "") + '>INVITE FULL CHAPTER WITH FRAMING SUGGESTIONS</option>',
-            '      <option value="REJECTED"' + (a.leadDecision === "REJECTED" ? " selected" : "") + '>REJECT ABSTRACT</option>',
-            '    </select>',
+            '<div class="subcard" style="border-color:#94a3b8;">',
+            '  <strong>Lead Editor Final Decision</strong>',
+            alreadyDecided
+              ? '<div class="callout mt-1" style="margin-bottom:0.65rem;padding:0.55rem 0.75rem;font-size:0.82rem;"><strong>Already decided:</strong> ' + esc(a.leadDecision.replace(/_/g, " ")) + (a.lastEmailSentAt ? ' &middot; Emailed ' + esc(formatShortDateTime(a.lastEmailSentAt)) : '') + '. Email dispatch is unchecked by default so edits do not duplicate emails.</div>'
+              : '<p class="muted" style="margin:0.25rem 0 0.6rem 0;">Choose a decision below (none pre-selected to prevent accidental invites):</p>',
+            '  <div class="decision-cards" id="leadDecCards">',
+            '    <button type="button" class="decision-card' + (initialChoice === "INVITED" ? " selected-invite" : "") + '" data-dec-choice="INVITED"><span class="decision-card-title">Invite Chapter</span><span class="decision-card-sub">Full chapter slot</span></button>',
+            '    <button type="button" class="decision-card' + (initialChoice === "INVITED_WITH_FRAMING" ? " selected-framing" : "") + '" data-dec-choice="INVITED_WITH_FRAMING"><span class="decision-card-title">Invite + Framing</span><span class="decision-card-sub">With guidance notes</span></button>',
+            '    <button type="button" class="decision-card' + (initialChoice === "REJECTED" ? " selected-reject" : "") + '" data-dec-choice="REJECTED"><span class="decision-card-title">Reject Abstract</span><span class="decision-card-sub">Decline proposal</span></button>',
             '  </div>',
-            '  <div class="field"><label>Editorial Comments / Framing Guidance (Injected into {{EDITOR_COMMENTS}})</label>',
-            '    <textarea id="leadDecComment" placeholder="Synthesize feedback or framing guidance for the author...">' + esc(a.leadComment) + '</textarea>',
+            '  <input type="hidden" id="leadDecValue" value="' + esc(initialChoice) + '">',
+            '  <div class="field"><label>Editorial Comments / Framing Guidance (<code>{{EDITOR_COMMENTS}}</code>)</label>',
+            '    <textarea id="leadDecComment" rows="5" placeholder="Write clear, constructive framing guidance or rejection feedback...">' + esc(a.leadComment) + '</textarea>',
             '  </div>',
             renderCcControlsHtml("leadAbs", true, hasCoAuthorMail),
-            '  <div class="callout" id="liveEmailPreviewBox" style="white-space:pre-wrap;font-family:var(--font-mono);font-size:0.78rem;"></div>',
-            '  <label style="display:flex;gap:0.5rem;align-items:center;margin-bottom:0.75rem;">',
-            '    <input type="checkbox" id="leadSendEmailChk" checked> <span>Dispatch official decision email automatically via Gmail (uses book Sender Name)</span>',
+            '  <details class="mb-1" open>',
+            '    <summary style="cursor:pointer;font-weight:600;font-size:0.82rem;color:var(--blue-800);margin-bottom:0.4rem;">Live Rendered Email Preview</summary>',
+            '    <div class="email-preview-frame" id="liveEmailPreviewBox"></div>',
+            '  </details>',
+            '  <label style="display:flex;gap:0.5rem;align-items:center;margin-bottom:0.75rem;font-size:0.86rem;cursor:pointer;">',
+            '    <input type="checkbox" id="leadSendEmailChk"' + (alreadyDecided ? '' : ' checked') + ' style="width:auto;">',
+            '    <span>' + (alreadyDecided ? 'Resend decision email via Gmail' : 'Send official decision email via Gmail') + '</span>',
             '  </label>',
+            '  <div id="leadConfirmHost"></div>',
             '  <div class="flex-row" style="justify-content:space-between;">',
-            '    <button type="button" class="btn btn-primary" id="saveLeadDecBtn">Record Final Decision</button>',
+            '    <button type="button" class="btn btn-primary" id="saveLeadDecBtn">' + (alreadyDecided ? 'Update Decision' : 'Record Final Decision') + '</button>',
             canWithdrawAbsInvite
-              ? '    <button type="button" class="btn" id="withdrawAbsInviteBtn" style="border-color:#b91c1c;color:#b91c1c;">Withdraw Chapter Invitation...</button>'
+              ? '    <button type="button" class="btn btn-danger btn-sm" id="withdrawAbsInviteBtn">Withdraw Invitation...</button>'
               : '',
             '  </div>',
             '</div>'
           ].join("")
-        : '<p class="muted"><em>Note: As Co-Editor, your screening recommendation above will be visible to the Lead Editor for final decision.</em></p>';
+        : '<p class="muted"><em>As Co-Editor, your screening recommendation is visible to the Lead Editor for final decision.</em></p>';
 
-      editorialHtml = '<hr style="border:0;border-top:2px solid #000;margin:1rem 0;">' +
-        '<h4>Recorded Co-Editor Screenings</h4>' + existingScreenings + coEditorForm + leadDecisionForm;
+      rightColumnHtml = '<div class="triage-right-sticky">' + leadDecisionForm + coEditorBlock + '</div>';
     } else {
-      editorialHtml = [
+      rightColumnHtml = [
         '<div class="subcard">',
-        '  <strong>Editorial Screening Status:</strong> <span class="badge">' + esc(a.status) + '</span><br>',
-        '  <div class="mt-1"><strong>Editorial Feedback / Notes:</strong><br>' + esc(a.leadComment || "Pending editorial screening.") + '</div>',
+        '  <strong>Editorial Screening Status:</strong> ' + statusBadge(a.status) + '<br>',
+        '  <div class="mt-1"><strong>Editorial Feedback / Notes:</strong><div style="white-space:pre-wrap;margin-top:0.35rem;">' + esc(a.leadComment || "Pending editorial screening.") + '</div></div>',
         '</div>'
       ].join("");
     }
 
-    openModal(esc(a.submissionId + " — " + a.chapterTitle), [
-      '<div class="mb-1"><strong>Author:</strong> ' + esc(a.correspondingName) + ' (' + esc(a.affiliation || "No affiliation") + ') &lt;' + esc(a.correspondingEmail) + '&gt;</div>',
-      a.coAuthors ? '<div class="mb-1"><strong>Co-Authors:</strong> ' + esc(a.coAuthors) + '</div>' : '',
-      customPairs ? '<div class="mb-1">' + customPairs + '</div>' : '',
-      '<div class="subcard" style="white-space:pre-wrap;">' + esc(a.abstractText) + '</div>',
-      editorialHtml
-    ].join(""));
+    openModal(
+      '<span class="mono">' + esc(a.submissionId) + '</span> &mdash; ' + esc(a.chapterTitle),
+      '<div class="triage-split">' + leftColumnHtml + rightColumnHtml + '</div>',
+      { wide: true, headerActionsHtml: navHtml }
+    );
+
+    const prevBtn = document.getElementById("triagePrevBtn");
+    const nextBtn = document.getElementById("triageNextBtn");
+    if (prevBtn && hasPrev) prevBtn.onclick = function () { openAbstractTriageModal(filteredList, currentIndex - 1); };
+    if (nextBtn && hasNext) nextBtn.onclick = function () { openAbstractTriageModal(filteredList, currentIndex + 1); };
+
+    const copyEmailBtn = document.getElementById("copyAuthorEmailBtn");
+    if (copyEmailBtn) {
+      copyEmailBtn.onclick = function () { copyToClipboard(a.correspondingEmail, "Copied " + a.correspondingEmail); };
+    }
 
     const coBtn = document.getElementById("saveCoEdRecBtn");
     if (coBtn) {
       coBtn.onclick = function () {
         withBtnBusy(coBtn, "Saving...", async function () {
-        try {
-          await window.LEVMS_API.call("submitCoEditorAbstractReview", {
-            abstractId: a.abstractId,
-            recommendation: document.getElementById("coEdRecSelect").value,
-            comment: document.getElementById("coEdRecComment").value
-          });
-          closeModal();
-          await loadTabContent("abstracts");
-          renderAll();
-          toast("Co-Editor screening saved.");
-        } catch (err) {
-          toast(err.message);
-        }
+          try {
+            await window.LEVMS_API.call("submitCoEditorAbstractReview", {
+              abstractId: a.abstractId,
+              recommendation: document.getElementById("coEdRecSelect").value,
+              comment: document.getElementById("coEdRecComment").value
+            });
+            await loadTabContent("abstracts");
+            renderAll();
+            const updatedList = getFilteredSortedAbstracts();
+            const newIdx = updatedList.findIndex(function (x) { return x.abstractId === a.abstractId; });
+            if (newIdx >= 0) openAbstractTriageModal(updatedList, newIdx);
+            else closeModal();
+            toast("Co-Editor screening saved.");
+          } catch (err) {
+            toast(err.message);
+          }
         });
       };
     }
 
-    const leadSelect = document.getElementById("leadDecSelect");
+    const leadValEl = document.getElementById("leadDecValue");
     const leadCommentEl = document.getElementById("leadDecComment");
     const previewBox = document.getElementById("liveEmailPreviewBox");
-    if (leadSelect && leadCommentEl && previewBox) {
+    if (leadValEl && leadCommentEl && previewBox) {
       const updatePreview = function () {
-        const dec = leadSelect.value;
-        const comments = leadCommentEl.value.trim() || "(No additional comments entered)";
+        const dec = leadValEl.value;
+        if (!dec) {
+          previewBox.innerHTML = '<div class="email-preview-body muted">Select a decision card above (Invite, Invite + Framing, or Reject) to preview the exact email that will be sent.</div>';
+          return;
+        }
+        const bk = getBookByCode(a.bookCode) || { title: a.bookCode, manuscriptDeadline: "" };
+        const tplKey = dec === "INVITED" ? "ABSTRACT_INVITE" : (dec === "INVITED_WITH_FRAMING" ? "ABSTRACT_INVITE_FRAMING" : "ABSTRACT_REJECT");
+        const tpl = findTemplateForBook(tplKey, a.bookCode);
         const baseUrl = ((state.systemHealth && state.systemHealth.frontendUrl) || window.location.href.split("?")[0]).replace(/\/?$/, "/");
-        const linkPreview = dec === "REJECTED"
-          ? baseUrl
-          : (baseUrl + "?authorToken=<one-click-author-token>");
+        const vars = {
+          AUTHOR_NAME: a.correspondingName,
+          BOOK_TITLE: bk.title || a.bookCode,
+          BOOK_CODE: a.bookCode,
+          SUBMISSION_ID: a.submissionId,
+          CHAPTER_TITLE: a.chapterTitle,
+          EDITOR_COMMENTS: leadCommentEl.value.trim() || "(No editorial comments entered yet)",
+          DEADLINE: bk.manuscriptDeadline || "See portal for schedule",
+          ACTION_URL: dec === "REJECTED" ? baseUrl : (baseUrl + "?authorToken=<one-click-author-token>"),
+          PORTAL_URL: baseUrl
+        };
         const ccList = resolvePreviewCcList("leadAbs", a.correspondingEmail, a.bookCode, a.coAuthors, true);
-        previewBox.textContent =
-          "LIVE EMAIL PREVIEW (" + dec + "):\n" +
-          "To: " + a.correspondingName + " <" + a.correspondingEmail + ">\n" +
-          (ccList.length ? "CC: " + ccList.join(", ") + "\n" : "CC: (None)\n") +
-          "Chapter: " + a.chapterTitle + " (" + a.submissionId + ")\n" +
-          "Inserted {{EDITOR_COMMENTS}}:\n" + comments + "\n" +
-          "Inserted {{ACTION_URL}} (One-Click Submission): " + linkPreview;
+        const subj = tpl ? interpolateJs(tpl.subjectTemplate, vars) : ("[" + a.bookCode + "] " + dec + " (" + a.submissionId + ")");
+        const body = tpl ? interpolateJs(tpl.bodyTemplate, vars) : vars.EDITOR_COMMENTS;
+
+        previewBox.innerHTML = [
+          '<div class="email-preview-head">',
+          '  <div><strong>To:</strong> ' + esc(a.correspondingName) + ' &lt;' + esc(a.correspondingEmail) + '&gt;</div>',
+          ccList.length ? '  <div><strong>CC:</strong> ' + esc(ccList.join(", ")) + '</div>' : '',
+          '  <div><strong>Subject:</strong> ' + esc(subj) + '</div>',
+          '</div>',
+          '<div class="email-preview-body" style="max-height:220px;">' + esc(body) + '</div>'
+        ].join("");
       };
-      leadSelect.onchange = updatePreview;
+
+      Array.from(document.querySelectorAll("[data-dec-choice]")).forEach(function (card) {
+        card.onclick = function () {
+          const val = card.getAttribute("data-dec-choice");
+          leadValEl.value = val;
+          Array.from(document.querySelectorAll("[data-dec-choice]")).forEach(function (c) {
+            c.classList.remove("selected-invite", "selected-framing", "selected-reject");
+          });
+          if (val === "INVITED") card.classList.add("selected-invite");
+          else if (val === "INVITED_WITH_FRAMING") card.classList.add("selected-framing");
+          else if (val === "REJECTED") card.classList.add("selected-reject");
+          document.getElementById("leadConfirmHost").innerHTML = "";
+          updatePreview();
+        };
+      });
+
       leadCommentEl.oninput = updatePreview;
       ["leadAbsCcEmails", "leadAbsCcCoAuthors", "leadAbsCcBookTeam"].forEach(function (cid) {
         const el = document.getElementById(cid);
@@ -968,24 +1534,59 @@
       });
       updatePreview();
 
-      document.getElementById("saveLeadDecBtn").onclick = function (e) {
-        withBtnBusy(e.currentTarget, "Saving & sending...", async function () {
-        try {
-          const ccData = collectCcPayload("leadAbs", true);
-          const res = await window.LEVMS_API.call("submitLeadAbstractDecision", Object.assign({
-            abstractId: a.abstractId,
-            decision: leadSelect.value,
-            leadComment: leadCommentEl.value,
-            sendEmail: document.getElementById("leadSendEmailChk").checked
-          }, ccData));
-          closeModal();
-          await Promise.all([loadTabContent("abstracts"), loadTabContent("manuscripts")]);
-          renderAll();
-          toast("Decision saved (" + res.status + ")." + (res.ccSent ? " CC: " + res.ccSent + "." : "") + (res.emailWarning ? " Note: " + res.emailWarning : ""));
-        } catch (err) {
-          toast(err.message, 6000);
-        }
+      const executeSaveDecision = function (btnEl) {
+        const dec = leadValEl.value;
+        const sendNow = document.getElementById("leadSendEmailChk").checked;
+        withBtnBusy(btnEl, sendNow ? "Saving & sending..." : "Saving...", async function () {
+          try {
+            const ccData = collectCcPayload("leadAbs", true);
+            const res = await window.LEVMS_API.call("submitLeadAbstractDecision", Object.assign({
+              abstractId: a.abstractId,
+              decision: dec,
+              leadComment: leadCommentEl.value,
+              sendEmail: sendNow
+            }, ccData));
+            await Promise.all([loadTabContent("abstracts"), loadTabContent("manuscripts")]);
+            renderAll();
+            // Advance smoothly or stay refreshed
+            const nextFiltered = getFilteredSortedAbstracts();
+            if (nextFiltered.length > 0 && currentIndex < nextFiltered.length) {
+              openAbstractTriageModal(nextFiltered, Math.min(currentIndex, nextFiltered.length - 1));
+            } else {
+              closeModal();
+            }
+            toast("Decision saved (" + res.status + ")." + (res.emailSent ? " Email sent." : " (No email sent)") + (res.ccSent ? " CC: " + res.ccSent + "." : "") + (res.emailWarning ? " Note: " + res.emailWarning : ""), 6500);
+          } catch (err) {
+            toast(err.message, 6500);
+          }
         });
+      };
+
+      document.getElementById("saveLeadDecBtn").onclick = function (e) {
+        const dec = leadValEl.value;
+        if (!dec) {
+          toast("Please select a decision card (Invite, Invite + Framing, or Reject) first.");
+          return;
+        }
+        const sendNow = document.getElementById("leadSendEmailChk").checked;
+        if (!sendNow) {
+          executeSaveDecision(e.currentTarget);
+          return;
+        }
+        // Require explicit inline confirmation before emailing an author
+        const ccList = resolvePreviewCcList("leadAbs", a.correspondingEmail, a.bookCode, a.coAuthors, true);
+        const host = document.getElementById("leadConfirmHost");
+        host.innerHTML = [
+          '<div class="confirm-box mb-1">',
+          '  <strong>Confirm Email Dispatch:</strong> Record <code>' + esc(dec.replace(/_/g, " ")) + '</code> and email <strong>' + esc(a.correspondingEmail) + '</strong>' + (ccList.length ? ' (CC: ' + esc(ccList.join(", ")) + ')' : '') + '?',
+          '  <div class="flex-row mt-1">',
+          '    <button type="button" class="btn btn-primary btn-sm" id="confirmDispatchDecBtn">Yes, Save &amp; Send Email</button>',
+          '    <button type="button" class="btn btn-sm" id="cancelDispatchDecBtn">Cancel</button>',
+          '  </div>',
+          '</div>'
+        ].join("");
+        document.getElementById("cancelDispatchDecBtn").onclick = function () { host.innerHTML = ""; };
+        document.getElementById("confirmDispatchDecBtn").onclick = function (ev) { executeSaveDecision(ev.currentTarget); };
       };
 
       const withdrawAbsBtn = document.getElementById("withdrawAbsInviteBtn");
@@ -1005,79 +1606,244 @@
     }
   }
 
-  // ---- 4. MANUSCRIPTS, MULTI-FILE SUBMISSIONS & SELECTIVE PEER REVIEW ----
-  function renderManuscriptsView(container) {
+  // ---- 4. MANUSCRIPTS, KPI STRIP, MULTI-FILE SUBMISSIONS, RUBRICS & REMINDERS ----
+  function getFilteredSortedManuscripts() {
     const q = (state.msSearch || "").toLowerCase().trim();
-    const filtered = state.manuscripts.filter(function (m) {
+    const stFilter = state.msStatusFilter || "ALL";
+    const list = state.manuscripts.filter(function (m) {
+      if (stFilter === "SUBMITTED_ANY") {
+        if (m.status !== "MANUSCRIPT_SUBMITTED" && m.status !== "REVISED_SUBMITTED") return false;
+      } else if (stFilter === "CLOSED_ANY") {
+        if (m.status !== "INVITATION_WITHDRAWN" && m.status !== "REJECTED") return false;
+      } else if (stFilter !== "ALL" && m.status !== stFilter) {
+        return false;
+      }
       if (!q) return true;
-      return [m.submissionId, m.chapterTitle, m.correspondingEmail, m.status].join(" ").toLowerCase().indexOf(q) !== -1;
+      return [m.submissionId, m.chapterTitle, m.correspondingName, m.correspondingEmail, m.status].join(" ").toLowerCase().indexOf(q) !== -1;
+    });
+    const sortKey = state.msSort.key || "submissionId";
+    const dir = state.msSort.dir === "desc" ? -1 : 1;
+    list.sort(function (a, b) {
+      return naturalCompare(a[sortKey], b[sortKey]) * dir;
+    });
+    return list;
+  }
+
+  function renderManuscriptsView(container) {
+    const counts = {
+      ALL: state.manuscripts.length,
+      AWAITING_MANUSCRIPT: 0,
+      SUBMITTED_ANY: 0,
+      UNDER_REVIEW: 0,
+      REVIEWS_COMPLETED: 0,
+      REVISION_REQUESTED: 0,
+      ACCEPTED: 0,
+      CLOSED_ANY: 0
+    };
+    state.manuscripts.forEach(function (m) {
+      if (m.status === "AWAITING_MANUSCRIPT") counts.AWAITING_MANUSCRIPT++;
+      else if (m.status === "MANUSCRIPT_SUBMITTED" || m.status === "REVISED_SUBMITTED") counts.SUBMITTED_ANY++;
+      else if (m.status === "UNDER_REVIEW") counts.UNDER_REVIEW++;
+      else if (m.status === "REVIEWS_COMPLETED") counts.REVIEWS_COMPLETED++;
+      else if (m.status === "REVISION_REQUESTED") counts.REVISION_REQUESTED++;
+      else if (m.status === "ACCEPTED") counts.ACCEPTED++;
+      else if (m.status === "INVITATION_WITHDRAWN" || m.status === "REJECTED") counts.CLOSED_ANY++;
     });
 
-    const rowsHtml = filtered.length === 0
-      ? '<tr><td colspan="6" class="muted">No invited full-chapter manuscripts match the current view.</td></tr>'
-      : filtered.map(function (m) {
-          const origIdx = state.manuscripts.indexOf(m);
-          const coi = m.hasConflict ? ' <span class="badge badge-red">COI Lock</span>' : '';
-          const fileCount = (m.activeFiles || []).length;
-          const fileSummary = fileCount > 0
-            ? fileCount + ' active file(s) &middot; ' + esc(m.currentVersionLabel)
-            : 'Awaiting author upload';
-          return [
-            '<tr>',
-            '  <td class="mono"><strong>' + esc(m.submissionId) + '</strong><br><span class="muted">' + esc(m.bookCode) + ' &middot; R' + esc(m.currentRound) + '</span></td>',
-            '  <td><strong>' + esc(m.chapterTitle) + '</strong>' + coi + '<br><span class="muted">' + fileSummary + '</span></td>',
-            '  <td>' + esc(m.correspondingEmail) + '</td>',
-            '  <td>' + statusBadge(m.status) + '</td>',
-            '  <td>' + (m.reviews ? m.reviews.length : 0) + ' reviewer(s)</td>',
-            '  <td><button class="btn btn-primary btn-sm" data-ms-idx="' + origIdx + '">Open Workspace</button></td>',
-            '</tr>'
-          ].join("");
-        }).join("");
+    const stFilter = state.msStatusFilter || "ALL";
+    const kpis = [
+      { key: "ALL", label: "Total Chapters", value: counts.ALL, cls: "kpi-slate" },
+      { key: "AWAITING_MANUSCRIPT", label: "Awaiting Upload", value: counts.AWAITING_MANUSCRIPT, cls: "kpi-amber" },
+      { key: "SUBMITTED_ANY", label: "Uploaded", value: counts.SUBMITTED_ANY, cls: "kpi-blue" },
+      { key: "UNDER_REVIEW", label: "Under Review", value: counts.UNDER_REVIEW, cls: "kpi-blue" },
+      { key: "REVIEWS_COMPLETED", label: "Reviews Done", value: counts.REVIEWS_COMPLETED, cls: "kpi-green" },
+      { key: "REVISION_REQUESTED", label: "Revisions", value: counts.REVISION_REQUESTED, cls: "kpi-amber" },
+      { key: "ACCEPTED", label: "Accepted", value: counts.ACCEPTED, cls: "kpi-green" },
+      { key: "CLOSED_ANY", label: "Withdrawn / Rej.", value: counts.CLOSED_ANY, cls: "kpi-red" }
+    ];
 
-    const directInvBtnHtml = isAdminOrLead()
-      ? '<button class="btn btn-primary" id="openDirectInviteBtn">+ Direct Invite Chapter</button>'
-      : '';
+    const kpiHtml = '<div class="kpi-strip">' + kpis.map(function (k) {
+      const act = stFilter === k.key ? " active" : "";
+      return '<button type="button" class="kpi-card ' + k.cls + act + '" data-ms-kpi="' + k.key + '"><span class="kpi-value">' + k.value + '</span><span class="kpi-label">' + k.label + '</span></button>';
+    }).join("") + '</div>';
+
+    const headerBtns = [
+      isAdminOrLead() ? '<button class="btn btn-primary" id="openDirectInviteBtn">+ Direct Invite Chapter</button>' : '',
+      state.manuscripts.length > 0 ? '<button class="btn" id="exportMsBtn">Export .xlsx</button>' : ''
+    ].join(" ");
+
+    const sortArrow = function (k) {
+      if (state.msSort.key !== k) return "";
+      return state.msSort.dir === "asc" ? " &uarr;" : " &darr;";
+    };
 
     container.innerHTML = [
       '<div class="panel">',
-      '  <div class="panel-header"><h2 class="panel-title">Invited Full Chapters &amp; Double-Blind Peer Review</h2><div class="flex-row">' + directInvBtnHtml + '</div></div>',
+      '  <div class="panel-header"><h2 class="panel-title">Invited Full Chapters &amp; Double-Blind Peer Review</h2><div class="flex-row">' + headerBtns + '</div></div>',
       '  <div class="panel-body">',
+      kpiHtml,
       '    <div class="filter-bar">',
-      '      <input type="search" id="msSearchInput" placeholder="Search chapter ID, title, or author..." value="' + esc(state.msSearch || "") + '">',
-      '      <span class="muted">Authors can upload separate Anonymous Manuscripts &amp; Title Pages; Editors choose exact files per reviewer.</span>',
+      '      <input type="search" id="msSearchInput" placeholder="Search chapter ID, title, author, or status..." value="' + esc(state.msSearch || "") + '">',
+      '      <span class="muted" id="msMatchCount"></span>',
       '    </div>',
       '    <div class="table-wrap">',
       '      <table class="data-table">',
-      '        <thead><tr><th>ID / Round</th><th>Chapter Title &amp; Files</th><th>Corresponding Author</th><th>Status</th><th>Reviews</th><th>Action</th></tr></thead>',
-      '        <tbody>' + rowsHtml + '</tbody>',
+      '        <thead><tr>',
+      '          <th class="sortable-th" data-ms-sort="submissionId">ID / Round' + sortArrow("submissionId") + '</th>',
+      '          <th class="sortable-th" data-ms-sort="chapterTitle">Chapter Title &amp; Files' + sortArrow("chapterTitle") + '</th>',
+      '          <th class="sortable-th" data-ms-sort="correspondingEmail">Author &amp; Deadline' + sortArrow("correspondingEmail") + '</th>',
+      '          <th class="sortable-th" data-ms-sort="status">Status' + sortArrow("status") + '</th>',
+      '          <th>Reviews</th>',
+      '          <th>Action</th>',
+      '        </tr></thead>',
+      '        <tbody id="msTableBody"></tbody>',
       '      </table>',
       '    </div>',
       '  </div>',
       '</div>'
     ].join("\n");
 
+    renderManuscriptsTableRowsOnly();
+
+    Array.from(container.querySelectorAll("[data-ms-kpi]")).forEach(function (btn) {
+      btn.onclick = function () {
+        const key = btn.getAttribute("data-ms-kpi");
+        state.msStatusFilter = (state.msStatusFilter === key && key !== "ALL") ? "ALL" : key;
+        renderManuscriptsView(container);
+      };
+    });
+
+    Array.from(container.querySelectorAll("[data-ms-sort]")).forEach(function (th) {
+      th.onclick = function () {
+        const key = th.getAttribute("data-ms-sort");
+        if (state.msSort.key === key) {
+          state.msSort.dir = state.msSort.dir === "asc" ? "desc" : "asc";
+        } else {
+          state.msSort = { key: key, dir: "asc" };
+        }
+        renderManuscriptsView(container);
+      };
+    });
+
     document.getElementById("msSearchInput").oninput = function (e) {
       state.msSearch = e.target.value;
-      renderManuscriptsView(container);
-      const inp = document.getElementById("msSearchInput");
-      inp.focus();
-      inp.setSelectionRange(inp.value.length, inp.value.length);
+      renderManuscriptsTableRowsOnly();
     };
 
     const dirBtn = document.getElementById("openDirectInviteBtn");
     if (dirBtn) dirBtn.onclick = openDirectInviteModal;
+    const expMsBtn = document.getElementById("exportMsBtn");
+    if (expMsBtn) {
+      expMsBtn.onclick = function () {
+        try {
+          window.LEVMS_EXCEL.exportManuscriptsToXlsx(getFilteredSortedManuscripts(), state.selectedBookCode);
+          toast("Exported manuscripts to Excel (.xlsx).");
+        } catch (err) { toast(err.message); }
+      };
+    }
+  }
 
-    Array.from(container.querySelectorAll("[data-ms-idx]")).forEach(function (btn) {
+  function renderManuscriptsTableRowsOnly() {
+    const tbody = document.getElementById("msTableBody");
+    const countEl = document.getElementById("msMatchCount");
+    if (!tbody) return;
+    const filtered = getFilteredSortedManuscripts();
+    if (countEl) countEl.textContent = "Showing " + filtered.length + " of " + state.manuscripts.length;
+
+    if (filtered.length === 0) {
+      tbody.innerHTML = '<tr><td colspan="6" class="muted">No invited full-chapter manuscripts match the current view.</td></tr>';
+      return;
+    }
+
+    tbody.innerHTML = filtered.map(function (m) {
+      const origIdx = state.manuscripts.indexOf(m);
+      const coi = m.hasConflict ? ' <span class="badge badge-red">COI Lock</span>' : '';
+      const activeFiles = m.activeFiles || [];
+      const anonFile = activeFiles.find(function (f) { return f.category === "ANONYMOUS_MANUSCRIPT"; });
+      const wcBadge = anonFile ? renderWordCountBadge(anonFile.wordCount) : '';
+      const fileSummary = activeFiles.length > 0
+        ? activeFiles.length + ' active file(s) &middot; ' + esc(m.currentVersionLabel)
+        : 'Awaiting author upload';
+
+      const activeRevs = (m.reviews || []).filter(function (r) { return r.status !== "WITHDRAWN" && r.status !== "DECLINED_INVITE"; });
+      const doneRevs = activeRevs.filter(function (r) { return r.status === "COMPLETED"; });
+      const revSummary = activeRevs.length === 0
+        ? '<span class="muted">None assigned</span>'
+        : '<strong>' + doneRevs.length + '/' + activeRevs.length + '</strong> completed';
+
+      return [
+        '<tr>',
+        '  <td class="mono"><strong>' + esc(m.submissionId) + '</strong><br><span class="muted">' + esc(m.bookCode) + ' &middot; R' + esc(m.currentRound) + '</span></td>',
+        '  <td><strong>' + esc(m.chapterTitle) + '</strong>' + coi + '<br><span class="muted">' + fileSummary + '</span>' + wcBadge + '</td>',
+        '  <td>' + esc(m.correspondingName || m.correspondingEmail) + '<br><span class="mono muted">' + esc(m.correspondingEmail) + '</span>' + (m.deadlineDate ? '<br><span class="muted" style="font-size:0.78rem;">Due: ' + esc(formatDateDisplay(m.deadlineDate)) + '</span>' : '') + '</td>',
+        '  <td>' + statusBadge(m.status) + '</td>',
+        '  <td>' + revSummary + '</td>',
+        '  <td><button class="btn btn-primary btn-sm" data-ms-idx="' + origIdx + '">Open Workspace</button></td>',
+        '</tr>'
+      ].join("");
+    }).join("");
+
+    Array.from(tbody.querySelectorAll("[data-ms-idx]")).forEach(function (btn) {
       btn.onclick = function () {
         openManuscriptModal(state.manuscripts[Number(btn.getAttribute("data-ms-idx"))]);
       };
     });
   }
 
+  function openReminderModal(opts) {
+    const isAuthor = opts.targetType === "AUTHOR";
+    const title = isAuthor
+      ? ("Send Friendly Reminder to Author &mdash; " + esc(opts.submissionId))
+      : ("Send Friendly Reminder to Reviewer &mdash; " + esc(opts.recipientName));
+
+    openModal(title, [
+      '<div class="callout">',
+      '  <strong>Includes Active One-Click Link:</strong> Sends your <code>' + (isAuthor ? 'AUTHOR_REMINDER' : 'REVIEWER_REMINDER') + '</code> template directly to <strong>' + esc(opts.recipientEmail) + '</strong> with their live one-click portal URL.',
+      '</div>',
+      '<form id="sendReminderForm">',
+      '  <div class="field"><label>Personal Reminder Note (<code>{{EDITOR_COMMENTS}}</code>)</label>',
+      '    <textarea id="remCustomMsg" rows="4">' + esc(isAuthor
+        ? "We hope your chapter drafting is progressing smoothly. Please upload your Title Page and anonymized manuscript via the one-click link below by the deadline, or let us know if you need any assistance."
+        : "We hope you are well. This is a gentle reminder regarding your peer review. Please let us know if you need a brief extension—we greatly appreciate your time and expertise.") + '</textarea>',
+      '  </div>',
+      renderCcControlsHtml("remSend", isAuthor, isAuthor && extractEmailsJs(opts.coAuthors).length > 0),
+      '  <div class="flex-row">',
+      '    <button type="submit" class="btn btn-primary">Send Reminder Email</button>',
+      '    <button type="button" class="btn" id="remBackBtn">Back to Chapter</button>',
+      '  </div>',
+      '</form>'
+    ].join(""));
+
+    document.getElementById("remBackBtn").onclick = function () {
+      if (opts.returnMs) openManuscriptModal(opts.returnMs);
+      else closeModal();
+    };
+    document.getElementById("sendReminderForm").onsubmit = function (e) {
+      e.preventDefault();
+      const btn = e.target.querySelector('button[type="submit"]');
+      withBtnBusy(btn, "Sending reminder...", async function () {
+        try {
+          const ccData = collectCcPayload("remSend", isAuthor);
+          const res = await window.LEVMS_API.call("sendReminderEmail", Object.assign({
+            targetType: opts.targetType,
+            manuscriptId: opts.manuscriptId || "",
+            reviewId: opts.reviewId || "",
+            customMessage: document.getElementById("remCustomMsg").value.trim()
+          }, ccData));
+          toast(res.emailSent ? ("Reminder sent to " + opts.recipientEmail + (res.ccSent ? " (CC: " + res.ccSent + ")" : "") + ".") : (res.emailWarning || "Reminder could not be sent."), 6000);
+          if (opts.returnMs) openManuscriptModal(opts.returnMs);
+          else closeModal();
+        } catch (err) {
+          toast(err.message, 6500);
+        }
+      });
+    };
+  }
+
   function openDirectInviteModal() {
     const leadBooks = (state.books || []).filter(function (b) { return b.myBookRole === "LEAD_EDITOR"; });
     if (!leadBooks.length) {
-      toast("Only a Lead Editor or Admin of an active volume can send direct chapter invitations. Create a volume under 'Books & Co-Editors' first.");
+      toast("Only a Lead Editor or Admin of an active volume can send direct chapter invitations.");
       return;
     }
     const bookOpts = leadBooks.map(function (b) {
@@ -1089,24 +1855,24 @@
 
     openModal("Direct Full-Chapter Invitation (Bypass Abstract Screening)", [
       '<div class="callout">',
-      '  <strong>Direct Commissioned Contribution:</strong> Creates an invited chapter record and <code>AWAITING_MANUSCRIPT</code> upload slot immediately, and dispatches a one-click submission link (<code>?authorToken=...</code>) to the author (plus any CC recipients).',
+      '  <strong>Direct Commissioned Contribution:</strong> Creates an invited chapter record and <code>AWAITING_MANUSCRIPT</code> upload slot immediately, and dispatches a one-click submission link (<code>?authorToken=...</code>).',
       '</div>',
       '<form id="directInviteForm">',
       '  <div class="form-grid">',
       '    <div class="field"><label>Target Edited Volume *</label><select id="dirBookCode" required>' + bookOpts + '</select></div>',
-      '    <div class="field"><label>Custom Chapter ID (Optional — e.g., LTI2027-Ch03)</label><input type="text" id="dirCustomSubId" placeholder="Leave blank for auto SUB-001"></div>',
-      '    <div class="field"><label>Corresponding Author Full Name *</label><input type="text" id="dirName" required placeholder="Dr. Ngo Duc Huy"></div>',
-      '    <div class="field"><label>Corresponding Author Email *</label><input type="email" id="dirEmail" required placeholder="author@university.edu"></div>',
-      '    <div class="field"><label>Affiliation</label><input type="text" id="dirAffil" placeholder="University / Institution"></div>',
+      '    <div class="field"><label>Custom Chapter ID (Optional &mdash; e.g., LTI2027-Ch03)</label><input type="text" id="dirCustomSubId" placeholder="Leave blank for auto SUB-038"></div>',
+      '    <div class="field"><label>Corresponding Author Full Name *</label><input type="text" id="dirName" required></div>',
+      '    <div class="field"><label>Corresponding Author Email *</label><input type="email" id="dirEmail" required></div>',
+      '    <div class="field"><label>Affiliation</label><input type="text" id="dirAffil"></div>',
       '    <div class="field"><label>Full Chapter Deadline</label><input type="date" id="dirDeadline" value="' + esc(toIsoDateForInput(defaultBook.manuscriptDeadline)) + '"></div>',
       '  </div>',
-      '  <div class="field"><label>Co-Authors (Optional — include emails if you wish to auto-CC them)</label><input type="text" id="dirCoAuthors" placeholder="Dr. B. Tran (b.tran@uni.edu); ..."></div>',
-      '  <div class="field"><label>Invited Chapter Title *</label><input type="text" id="dirTitle" required placeholder="Working or commissioned chapter title"></div>',
-      '  <div class="field"><label>Brief Topic Summary / Abstract Note (Optional — stored for reviewer context)</label><textarea id="dirAbstract" rows="3" placeholder="Optional chapter scope summary (visible to peer reviewers once manuscript is assigned)..."></textarea></div>',
-      '  <div class="field"><label>Editorial Framing Guidance / Personal Invitation Note (Injected into {{EDITOR_COMMENTS}})</label><textarea id="dirComments" rows="3" placeholder="Optional invitation note or framing suggestions..."></textarea></div>',
+      '  <div class="field"><label>Co-Authors (Optional &mdash; include emails if you wish to auto-CC them)</label><input type="text" id="dirCoAuthors"></div>',
+      '  <div class="field"><label>Invited Chapter Title *</label><input type="text" id="dirTitle" required></div>',
+      '  <div class="field"><label>Brief Topic Summary / Abstract Note (Optional)</label><textarea id="dirAbstract" rows="3"></textarea></div>',
+      '  <div class="field"><label>Editorial Framing Guidance / Personal Invitation Note (<code>{{EDITOR_COMMENTS}}</code>)</label><textarea id="dirComments" rows="3"></textarea></div>',
       renderCcControlsHtml("dirInv", true, false),
       '  <label style="display:flex;gap:0.5rem;align-items:center;margin-bottom:0.85rem;">',
-      '    <input type="checkbox" id="dirSendEmailChk" checked> <span>Send official invitation email with One-Click Upload Link immediately</span>',
+      '    <input type="checkbox" id="dirSendEmailChk" checked style="width:auto;"> <span>Send official invitation email with One-Click Upload Link immediately</span>',
       '  </label>',
       '  <button type="submit" class="btn btn-primary">Create Slot &amp; Send Direct Invitation</button>',
       '</form>'
@@ -1154,20 +1920,20 @@
 
   function openWithdrawChapterModal(target) {
     const hasCoMail = extractEmailsJs(target.coAuthors).length > 0;
-    openModal("Withdraw Chapter Invitation — " + esc(target.submissionId), [
+    openModal("Withdraw Chapter Invitation &mdash; " + esc(target.submissionId), [
       '<div class="coi-banner" style="margin-bottom:0.85rem;">',
       '  <strong>Confirm Chapter Invitation Withdrawal:</strong> This immediately revokes the author&rsquo;s one-click upload link (and any pending reviewer links) and marks <strong>' + esc(target.submissionId + " — " + target.chapterTitle) + '</strong> as <code>INVITATION WITHDRAWN</code>.',
       '</div>',
       '<form id="withdrawChapterForm">',
-      '  <div class="field"><label>Editorial Reason / Courtesy Note to Author ({{EDITOR_COMMENTS}})</label>',
-      '    <textarea id="wdChapReason" rows="3" placeholder="Explain briefly why the invitation or slot is being closed (e.g., passed volume deadline, author withdrawal request, scope change)..."></textarea>',
+      '  <div class="field"><label>Editorial Reason / Courtesy Note to Author (<code>{{EDITOR_COMMENTS}}</code>)</label>',
+      '    <textarea id="wdChapReason" rows="3" placeholder="Explain briefly why the invitation or slot is being closed..."></textarea>',
       '  </div>',
       renderCcControlsHtml("wdChap", true, hasCoMail),
       '  <label style="display:flex;gap:0.5rem;align-items:center;margin-bottom:0.85rem;">',
-      '    <input type="checkbox" id="wdChapSendEmail" checked> <span>Send courtesy withdrawal notification email to ' + esc(target.correspondingEmail) + '</span>',
+      '    <input type="checkbox" id="wdChapSendEmail" checked style="width:auto;"> <span>Send courtesy withdrawal notification email to ' + esc(target.correspondingEmail) + '</span>',
       '  </label>',
       '  <div class="flex-row">',
-      '    <button type="submit" class="btn btn-primary" style="background:#b91c1c;border-color:#b91c1c;">Confirm &amp; Withdraw Chapter Invitation</button>',
+      '    <button type="submit" class="btn btn-danger-solid">Confirm &amp; Withdraw Chapter Invitation</button>',
       '    <button type="button" class="btn" id="wdChapCancelBtn">Cancel</button>',
       '  </div>',
       '</form>'
@@ -1198,20 +1964,20 @@
   }
 
   function openWithdrawReviewerModal(msObj, revObj) {
-    openModal("Withdraw Peer Reviewer Invitation — " + esc(revObj.reviewerName), [
+    openModal("Withdraw Peer Reviewer Invitation &mdash; " + esc(revObj.reviewerName), [
       '<div class="callout">',
       '  <strong>Revoke Reviewer Access:</strong> Immediately deactivates <strong>' + esc(revObj.reviewerName) + '</strong>&rsquo;s (<code>' + esc(revObj.reviewerEmail) + '</code>) one-click review link for <strong>' + esc(msObj.submissionId) + '</strong> and marks the assignment <code>WITHDRAWN</code>.',
       '</div>',
       '<form id="withdrawReviewerForm">',
-      '  <div class="field"><label>Optional Courtesy Note to Reviewer ({{EDITOR_COMMENTS}})</label>',
+      '  <div class="field"><label>Optional Courtesy Note to Reviewer (<code>{{EDITOR_COMMENTS}}</code>)</label>',
       '    <textarea id="wdRevReason" rows="3">We have reached the required number of completed reviews for this round, so you no longer need to complete this review. Thank you sincerely for your willingness to help.</textarea>',
       '  </div>',
       renderCcControlsHtml("wdRev", false, false),
       '  <label style="display:flex;gap:0.5rem;align-items:center;margin-bottom:0.85rem;">',
-      '    <input type="checkbox" id="wdRevSendEmail" checked> <span>Send courtesy notification email to reviewer (' + esc(revObj.reviewerEmail) + ')</span>',
+      '    <input type="checkbox" id="wdRevSendEmail" checked style="width:auto;"> <span>Send courtesy notification email to reviewer (' + esc(revObj.reviewerEmail) + ')</span>',
       '  </label>',
       '  <div class="flex-row">',
-      '    <button type="submit" class="btn btn-primary" style="background:#b91c1c;border-color:#b91c1c;">Withdraw Reviewer Invitation</button>',
+      '    <button type="submit" class="btn btn-danger-solid">Withdraw Reviewer Invitation</button>',
       '    <button type="button" class="btn" id="wdRevCancelBtn">Back to Chapter</button>',
       '  </div>',
       '</form>'
@@ -1242,20 +2008,45 @@
     };
   }
 
+  function wireLiveWordCountPreview(inputId, outputId) {
+    const inp = document.getElementById(inputId);
+    const out = document.getElementById(outputId);
+    if (!inp || !out) return;
+    inp.addEventListener("change", async function () {
+      const f = inp.files && inp.files[0];
+      if (!f) { out.innerHTML = ""; return; }
+      out.innerHTML = '<span class="muted"><span class="inline-spinner"></span>Checking word count...</span>';
+      try {
+        const info = await window.LEVMS_DOCX.inspectDocxWordCount(f);
+        if (!info) { out.innerHTML = ""; return; }
+        if (info.exceedsWordLimit) {
+          out.innerHTML = '<span class="badge badge-amber">Detected ' + info.wordCount.toLocaleString() + ' words &mdash; exceeds the ' + info.softMax.toLocaleString() + '-word guideline</span>';
+        } else {
+          out.innerHTML = '<span class="badge badge-green">Detected ' + info.wordCount.toLocaleString() + ' words (within ' + info.softMax.toLocaleString() + '-word limit)</span>';
+        }
+      } catch (e) {
+        out.innerHTML = "";
+      }
+    });
+  }
+
   function openManuscriptModal(m) {
     const isAuthor = state.user && state.user.email === String(m.correspondingEmail).toLowerCase();
     const activeFiles = m.activeFiles || [];
+    const bk = getBookByCode(m.bookCode);
+    const reviewSchema = m.reviewFormSchema || (bk && bk.reviewFormSchema) || [];
 
     const filesSectionHtml = activeFiles.length === 0
       ? '<div class="subcard"><span class="badge badge-outline">No submission files uploaded yet</span></div>'
       : '<div class="subcard"><strong>Current Submission Package (Round ' + esc(m.currentRound) + ')</strong><div class="file-list-grid mt-1">' +
         activeFiles.map(function (f) {
           const visBadge = f.confidential
-            ? '<span class="badge badge-lock">Editor-Only (Never sent to reviewers)</span>'
+            ? '<span class="badge badge-lock">Editor-Only</span>'
             : '<span class="badge badge-blue">Reviewable (' + esc(f.versionLabel) + ')</span>';
+          const wcBadge = renderWordCountBadge(f.wordCount);
           return [
             '<div class="file-card">',
-            '  <div><strong>' + esc(f.categoryLabel) + '</strong><br>' + visBadge + ' <span class="mono muted">' + esc(f.fileName) + '</span></div>',
+            '  <div><strong>' + esc(f.categoryLabel) + '</strong><br>' + visBadge + wcBadge + '<br><span class="mono muted">' + esc(f.fileName) + '</span></div>',
             '  <button type="button" class="btn btn-sm" data-dl-fileid="' + esc(f.fileId) + '">Download</button>',
             '</div>'
           ].join("");
@@ -1275,25 +2066,26 @@
           '      <label><strong>1. Anonymous Manuscript (.docx) ' + (hasAnonAlready ? '(Replace)' : '*') + '</strong></label>',
           '      <div class="muted mb-1">Auto-scrubbed in browser; eligible for peer reviewers.</div>',
           '      <input type="file" id="upAnonDocx" accept=".docx">',
+          '      <div id="upAnonWordCount" class="mt-1"></div>',
           '    </div>',
           '    <div class="upload-slot confidential">',
           '      <label><strong>2. Title Page &amp; Author Bios (.docx / .pdf)</strong></label>',
-          '      <div class="muted mb-1">Locked to Editors only — blocked from reviewers.</div>',
+          '      <div class="muted mb-1">Locked to Editors only &mdash; blocked from reviewers.</div>',
           '      <input type="file" id="upTitlePage" accept=".docx,.pdf">',
           '    </div>',
           '    <div class="upload-slot">',
           '      <label><strong>3. Figures, Tables &amp; Appendices</strong></label>',
-          '      <div class="muted mb-1">Optional (.docx, .pdf, .xlsx, .png, .zip) — ensure anonymized.</div>',
+          '      <div class="muted mb-1">Optional (.docx, .pdf, .xlsx, .png, .zip) &mdash; ensure anonymized.</div>',
           '      <input type="file" id="upFigures" accept=".docx,.pdf,.xlsx,.csv,.png,.jpg,.zip">',
           '    </div>',
           '    <div class="upload-slot">',
           '      <label><strong>4. Anonymized Response to Reviewers</strong></label>',
-          '      <div class="muted mb-1">For Round 2+ revisions (.docx / .pdf) — shared with reviewers.</div>',
+          '      <div class="muted mb-1">For Round 2+ revisions (.docx / .pdf) &mdash; shared with reviewers.</div>',
           '      <input type="file" id="upResponseLetter" accept=".docx,.pdf">',
           '    </div>',
           '  </div>',
-          '  <div class="field"><label><input type="checkbox" id="declBlind" checked> I confirm the Anonymous Manuscript, Figures, and Response Letter contain no author names or identifying metadata in the text.</label></div>',
-          '  <div class="field"><label><input type="checkbox" id="declEthics" checked> I confirm institutional ethics approval and third-party copyright permissions where applicable.</label></div>',
+          '  <div class="field"><label style="display:flex;gap:0.45rem;align-items:center;"><input type="checkbox" id="declBlind" checked style="width:auto;"> I confirm the Anonymous Manuscript, Figures, and Response Letter contain no author names or identifying metadata.</label></div>',
+          '  <div class="field"><label style="display:flex;gap:0.45rem;align-items:center;"><input type="checkbox" id="declEthics" checked style="width:auto;"> I confirm institutional ethics approval and third-party copyright permissions where applicable.</label></div>',
           '  <div class="field"><label>Generative AI Disclosure (Optional)</label><input type="text" id="declAiNote" value="' + esc((m.declarations && m.declarations.aiDisclosure) || "") + '" placeholder="None used, or describe language-editing/tooling disclosure..."></div>',
           '  <button class="btn btn-primary" id="uploadPackageBtn">Scrub &amp; Upload Selected File(s)</button>',
           '</div>'
@@ -1306,42 +2098,69 @@
     } else if (m.myBookRole === "LEAD_EDITOR" || m.myBookRole === "CO_EDITOR") {
       const reviewableFiles = activeFiles.filter(function (f) { return !f.confidential; });
 
-      const revRows = (m.reviews || []).length === 0
+      const revCards = (m.reviews || []).length === 0
         ? '<p class="muted">No peer reviewers invited yet.</p>'
-        : '<div class="table-wrap mb-1"><table class="data-table"><thead><tr><th>Reviewer</th><th>Status &amp; Shared Files</th><th>Recommendation</th><th>Comments (Author / Confidential)</th></tr></thead><tbody>' +
-          m.reviews.map(function (r, rIdx) {
+        : m.reviews.map(function (r, rIdx) {
             const isRevActive = (r.status !== "WITHDRAWN" && r.status !== "DECLINED_INVITE");
             const canWithdrawRev = (r.status !== "COMPLETED" && r.status !== "WITHDRAWN");
+            const canRemindRev = (r.status === "INVITED" || r.status === "ACCEPTED_INVITE");
             const sharedIds = r.sharedFileIds || [];
+
             const fileToggles = !isRevActive
               ? '<span class="muted">Access closed</span>'
               : (reviewableFiles.length === 0
-                  ? '<span class="muted">No reviewable files uploaded</span>'
-                  : reviewableFiles.map(function (f) {
+                  ? '<span class="muted">No reviewable files uploaded yet</span>'
+                  : '<div class="flex-row" style="gap:0.75rem;margin-top:0.35rem;">' +
+                    reviewableFiles.map(function (f) {
                       const chk = sharedIds.indexOf(f.fileId) !== -1 ? " checked" : "";
-                      return '<label style="display:block;font-size:0.79rem;margin-top:0.2rem;"><input type="checkbox" data-rev-share="' + esc(r.reviewId) + '" value="' + esc(f.fileId) + '"' + chk + '> ' + esc(f.categoryLabel) + ' (' + esc(f.versionLabel) + ')</label>';
+                      return '<label style="display:inline-flex;align-items:center;gap:0.3rem;font-size:0.8rem;cursor:pointer;"><input type="checkbox" data-rev-share="' + esc(r.reviewId) + '" value="' + esc(f.fileId) + '"' + chk + ' style="width:auto;"> ' + esc(f.categoryLabel) + ' (' + esc(f.versionLabel) + ')</label>';
                     }).join("") +
-                    '<button type="button" class="btn btn-sm mt-1" data-save-rev-files="' + esc(r.reviewId) + '">Update Shared Files</button>');
+                    '<button type="button" class="btn btn-sm" data-save-rev-files="' + esc(r.reviewId) + '">Save Files</button></div>');
 
-            const withdrawBtnHtml = canWithdrawRev
-              ? '<div class="mt-1"><button type="button" class="btn btn-sm" style="border-color:#b91c1c;color:#b91c1c;" data-withdraw-rev-idx="' + rIdx + '">Withdraw Invite</button></div>'
-              : '';
+            const revActions = [
+              isRevActive ? '<button type="button" class="btn btn-sm" data-copy-rev-link="' + esc(r.reviewId) + '">Copy Link</button>' : '',
+              isRevActive ? '<button type="button" class="btn btn-sm" data-rotate-rev-link="' + esc(r.reviewId) + '">Rotate Link</button>' : '',
+              canRemindRev ? '<button type="button" class="btn btn-sm" data-remind-rev-idx="' + rIdx + '">Remind...</button>' : '',
+              canWithdrawRev ? '<button type="button" class="btn btn-danger btn-sm" data-withdraw-rev-idx="' + rIdx + '">Withdraw</button>' : ''
+            ].join(" ");
 
-            return '<tr><td><strong>' + esc(r.reviewerName) + '</strong><br><span class="mono muted">' + esc(r.reviewerEmail) + '</span>' + (r.dueDate ? '<br><span class="muted">Due: ' + esc(r.dueDate) + '</span>' : '') + withdrawBtnHtml + '</td>' +
-              '<td>R' + esc(r.round) + ' &middot; ' + statusBadge(r.status) + '<div class="mt-1">' + fileToggles + '</div></td>' +
-              '<td>' + (r.recommendation ? statusBadge(r.recommendation) : "—") + '</td>' +
-              '<td><strong>To Author:</strong> ' + esc(r.commentsToAuthor || "—") + '<br><strong>Confidential:</strong> ' + esc(r.confidentialComments || "—") + '</td></tr>';
-          }).join("") + '</tbody></table></div>';
+            const rubricHtml = renderRubricResponsesHtml(r.formResponses, reviewSchema);
+            const feedbackBlock = (r.status === "COMPLETED" || rubricHtml || r.commentsToAuthor || r.confidentialComments)
+              ? [
+                  '<div class="mt-1" style="border-top:1px solid #e2e8f0;padding-top:0.65rem;">',
+                  rubricHtml ? '  <strong style="font-size:0.84rem;">Qualitative Rubric Responses</strong>' + rubricHtml : '',
+                  '  <div class="subcard" style="background:#ffffff;margin-bottom:0.5rem;"><strong>Comments to Author:</strong><div style="white-space:pre-wrap;margin-top:0.25rem;">' + esc(r.commentsToAuthor || "—") + '</div></div>',
+                  r.confidentialComments ? '  <div class="subcard" style="background:#fffbeb;border-color:#fde68a;margin-bottom:0;"><strong>Confidential to Editors:</strong><div style="white-space:pre-wrap;margin-top:0.25rem;">' + esc(r.confidentialComments) + '</div></div>' : '',
+                  '</div>'
+                ].join("")
+              : "";
+
+            return [
+              '<div class="subcard">',
+              '  <div class="flex-row" style="justify-content:space-between;align-items:flex-start;">',
+              '    <div>',
+              '      <strong>' + esc(r.reviewerName) + '</strong> <span class="mono muted">&lt;' + esc(r.reviewerEmail) + '&gt;</span> ',
+              '      <span class="badge">R' + esc(r.round) + '</span> ' + statusBadge(r.status) + (r.recommendation ? ' ' + statusBadge(r.recommendation) : ''),
+              (r.dueDate ? '<div class="muted" style="font-size:0.79rem;margin-top:0.15rem;">Due: ' + esc(formatDateDisplay(r.dueDate)) + (r.submittedAt ? ' &middot; Submitted ' + esc(formatShortDateTime(r.submittedAt)) : '') + '</div>' : ''),
+              '    </div>',
+              '    <div class="flex-row">' + revActions + '</div>',
+              '  </div>',
+              '  <div id="revLinkBox-' + esc(r.reviewId) + '" class="mt-1 mono"></div>',
+              '  <div class="mt-1" style="font-size:0.82rem;"><strong>Shared Files:</strong> ' + fileToggles + '</div>',
+              feedbackBlock,
+              '</div>'
+            ].join("");
+          }).join("");
 
       const checklistHtml = activeFiles.length === 0
-        ? '<div class="muted mb-1"><em>Note: Author has not uploaded files yet. You can still invite a reviewer and select shared files once uploaded.</em></div>'
+        ? '<div class="muted mb-1"><em>Note: Author has not uploaded files yet. You can still invite a reviewer and enable shared files once uploaded.</em></div>'
         : '<div class="field"><label>Select Files to Release to This Reviewer</label>' +
           activeFiles.map(function (f) {
             if (f.confidential) {
-              return '<div class="share-check-row" style="opacity:0.75;"><span><input type="checkbox" disabled> ' + esc(f.categoryLabel) + ' (<code>' + esc(f.fileName) + '</code>)</span><span class="badge badge-lock">Blocked — Editor Only</span></div>';
+              return '<div class="share-check-row" style="opacity:0.72;"><span><input type="checkbox" disabled style="width:auto;"> ' + esc(f.categoryLabel) + ' (<code>' + esc(f.fileName) + '</code>)</span><span class="badge badge-lock">Blocked &mdash; Editor Only</span></div>';
             }
             const defChk = f.defaultReviewerShare !== false ? " checked" : "";
-            return '<label class="share-check-row" style="cursor:pointer;"><span><input type="checkbox" class="inv-share-chk" value="' + esc(f.fileId) + '"' + defChk + '> <strong>' + esc(f.categoryLabel) + '</strong> (<code>' + esc(f.fileName) + '</code>)</span><span class="badge badge-blue">Double-Blind Safe</span></label>';
+            return '<label class="share-check-row" style="cursor:pointer;"><span><input type="checkbox" class="inv-share-chk" value="' + esc(f.fileId) + '"' + defChk + ' style="width:auto;"> <strong>' + esc(f.categoryLabel) + '</strong> (<code>' + esc(f.fileName) + '</code>)</span><span class="badge badge-blue">Double-Blind Safe</span></label>';
           }).join("") + '</div>';
 
       const hasMsCoAuthorMail = extractEmailsJs(m.coAuthors).length > 0;
@@ -1355,7 +2174,7 @@
         '    <div class="field"><label>Review Due Date</label><input type="date" id="invRevDue"></div>',
         '  </div>',
         checklistHtml,
-        '  <div class="field"><label>Optional Personal Note ({{EDITOR_COMMENTS}})</label><input type="text" id="invRevNote" placeholder="Optional note included in invitation email..."></div>',
+        '  <div class="field"><label>Optional Personal Note (<code>{{EDITOR_COMMENTS}}</code>)</label><input type="text" id="invRevNote" placeholder="Optional note included in invitation email..."></div>',
         renderCcControlsHtml("invRev", false, false),
         '  <button class="btn btn-primary" id="sendRevInviteBtn">Create One-Click Link &amp; Invite Reviewer</button>',
         '  <div id="generatedLinkBox" class="mt-1 mono"></div>',
@@ -1369,6 +2188,7 @@
             '  <div class="form-grid mt-1">',
             '    <div class="field"><label>Decision</label>',
             '      <select id="msDecSelect">',
+            '        <option value="">-- Select Manuscript Decision --</option>',
             '        <option value="REVISION_REQUESTED">REQUEST REVISION (Opens Next Round)</option>',
             '        <option value="ACCEPTED">ACCEPT CHAPTER FOR PUBLICATION</option>',
             '        <option value="REJECTED">REJECT MANUSCRIPT</option>',
@@ -1376,10 +2196,10 @@
             '    </div>',
             '    <div class="field"><label>Revision / Production Deadline</label><input type="date" id="msNextDeadline" value="' + esc(toIsoDateForInput(m.deadlineDate)) + '"></div>',
             '  </div>',
-            '  <div class="field"><label>Editorial Decision Letter / Synthesis ({{EDITOR_COMMENTS}})</label><textarea id="msEditorComments" placeholder="Summarize required revisions for the author..."></textarea></div>',
+            '  <div class="field"><label>Editorial Decision Letter / Synthesis (<code>{{EDITOR_COMMENTS}}</code>)</label><textarea id="msEditorComments" placeholder="Synthesize reviewer feedback and required revisions for the author..."></textarea></div>',
             renderCcControlsHtml("msDec", true, hasMsCoAuthorMail),
             '  <label style="display:flex;gap:0.5rem;align-items:center;margin-bottom:0.75rem;">',
-            '    <input type="checkbox" id="msDecSendEmailChk" checked> <span>Send decision email automatically to author (and any CC recipients)</span>',
+            '    <input type="checkbox" id="msDecSendEmailChk" checked style="width:auto;"> <span>Send decision email automatically to author (and any CC recipients)</span>',
             '  </label>',
             '  <button class="btn btn-primary" id="saveMsDecisionBtn">Record Manuscript Decision &amp; Notify Author</button>',
             '</div>'
@@ -1387,6 +2207,7 @@
         : "";
 
       const canWithdrawChapter = (m.myBookRole === "LEAD_EDITOR" && m.status !== "INVITATION_WITHDRAWN" && m.status !== "ACCEPTED");
+      const canRemindAuthor = (m.status === "AWAITING_MANUSCRIPT" || m.status === "REVISION_REQUESTED");
       const authorOneClickCard = [
         '<div class="subcard">',
         '  <div class="flex-row" style="justify-content:space-between;">',
@@ -1399,8 +2220,11 @@
         m.status !== "INVITATION_WITHDRAWN"
           ? '      <button type="button" class="btn btn-sm" id="showAuthorLinkBtn">Show / Copy Link</button> <button type="button" class="btn btn-sm" id="rotateAuthorLinkBtn" title="Invalidate previous link and generate a new token">Rotate Token</button>'
           : '',
+        canRemindAuthor
+          ? '      <button type="button" class="btn btn-sm" id="remindAuthorBtn">Send Reminder...</button>'
+          : '',
         canWithdrawChapter
-          ? '      <button type="button" class="btn btn-sm" id="withdrawChapterBtn" style="border-color:#b91c1c;color:#b91c1c;">Withdraw Chapter Invitation...</button>'
+          ? '      <button type="button" class="btn btn-danger btn-sm" id="withdrawChapterBtn">Withdraw Invitation...</button>'
           : '',
         '    </div>',
         '  </div>',
@@ -1408,10 +2232,12 @@
         '</div>'
       ].join("");
 
-      reviewAdminHtml = '<hr style="border:0;border-top:1px solid #e2e8f0;margin:1.2rem 0;">' + authorOneClickCard + '<h4>Peer Review &amp; Selective File Permissions</h4>' + revRows + inviteForm + decisionForm;
+      reviewAdminHtml = '<hr style="border:0;border-top:1px solid #e2e8f0;margin:1.1rem 0;">' + authorOneClickCard + '<h4>Peer Review Assignments &amp; Evaluation Reports</h4>' + revCards + inviteForm + decisionForm;
     } else if ((m.reviews || []).length > 0) {
-      reviewAdminHtml = '<hr style="border:0;border-top:1px solid #e2e8f0;margin:1.2rem 0;"><h4>Anonymized Peer Reviewer Feedback</h4>' + m.reviews.map(function (r) {
-        return '<div class="subcard"><strong>' + esc(r.reviewerName) + '</strong> ' + statusBadge(r.recommendation) + '<p style="white-space:pre-wrap;margin-bottom:0;">' + esc(r.commentsToAuthor) + '</p></div>';
+      reviewAdminHtml = '<hr style="border:0;border-top:1px solid #e2e8f0;margin:1.1rem 0;"><h4>Anonymized Peer Reviewer Feedback</h4>' + m.reviews.map(function (r) {
+        return '<div class="subcard"><strong>' + esc(r.reviewerName) + ' (Round ' + esc(r.round) + ')</strong> ' + statusBadge(r.recommendation) +
+          renderRubricResponsesHtml(r.formResponses, reviewSchema) +
+          '<div class="mt-1"><strong>Summary Comments to Author:</strong><p style="white-space:pre-wrap;margin:0.3rem 0 0 0;">' + esc(r.commentsToAuthor || "—") + '</p></div></div>';
       }).join("");
     }
 
@@ -1423,15 +2249,17 @@
         }).join("") + '</div>'
       : '';
 
-    openModal(esc(m.submissionId + " — " + m.chapterTitle), [
-      '<div class="flex-row mb-1">' + statusBadge(m.status) + ' <span class="muted">Corresponding Author: ' + esc(m.correspondingEmail) + (m.deadlineDate ? ' &middot; Due: ' + esc(m.deadlineDate) : '') + '</span></div>',
+    openModal('<span class="mono">' + esc(m.submissionId) + '</span> &mdash; ' + esc(m.chapterTitle), [
+      '<div class="flex-row mb-1">' + statusBadge(m.status) + ' <span class="muted">Author: <strong>' + esc(m.correspondingName || m.correspondingEmail) + '</strong> (' + esc(m.correspondingEmail) + ')' + (m.deadlineDate ? ' &middot; Due: <strong>' + esc(formatDateDisplay(m.deadlineDate)) + '</strong>' : '') + '</span></div>',
       latestDecisionHtml,
       filesSectionHtml,
       uploadCard,
       reviewAdminHtml
-    ].join(""));
+    ].join(""), { wide: true });
 
-    // One-Click Author Link handlers for Editors
+    wireLiveWordCountPreview("upAnonDocx", "upAnonWordCount");
+
+    // Author One-Click Link handlers
     const showAuthLinkBtn = document.getElementById("showAuthorLinkBtn");
     const rotateAuthLinkBtn = document.getElementById("rotateAuthorLinkBtn");
     const fetchAuthorLink = function (btnEl, forceNew) {
@@ -1445,12 +2273,7 @@
           if (boxEl) {
             boxEl.innerHTML = '<input type="text" readonly value="' + esc(res.authorUploadUrl) + '" onclick="this.select()">';
           }
-          if (navigator.clipboard && navigator.clipboard.writeText) {
-            navigator.clipboard.writeText(res.authorUploadUrl).catch(function () {});
-            toast(forceNew ? "New one-click author link generated and copied!" : "One-click author link copied to clipboard!");
-          } else {
-            toast("One-click author link ready.");
-          }
+          copyToClipboard(res.authorUploadUrl, forceNew ? "New one-click author link generated and copied!" : "One-click author link copied!");
         } catch (err) {
           toast(err.message);
         }
@@ -1459,20 +2282,35 @@
     if (showAuthLinkBtn) showAuthLinkBtn.onclick = function () { fetchAuthorLink(showAuthLinkBtn, false); };
     if (rotateAuthLinkBtn) rotateAuthLinkBtn.onclick = function () { fetchAuthorLink(rotateAuthLinkBtn, true); };
 
-    // Individual file download handlers
+    const remAuthBtn = document.getElementById("remindAuthorBtn");
+    if (remAuthBtn) {
+      remAuthBtn.onclick = function () {
+        openReminderModal({
+          targetType: "AUTHOR",
+          manuscriptId: m.manuscriptId,
+          submissionId: m.submissionId,
+          recipientName: m.correspondingName || m.correspondingEmail,
+          recipientEmail: m.correspondingEmail,
+          coAuthors: m.coAuthors || "",
+          returnMs: m
+        });
+      };
+    }
+
+    // Individual file downloads
     Array.from(document.querySelectorAll("[data-dl-fileid]")).forEach(function (btn) {
       btn.onclick = function () {
         withBtnBusy(btn, "Downloading...", async function () {
-        try {
-          const res = await window.LEVMS_API.call("downloadManuscriptProxy", {
-            manuscriptId: m.manuscriptId,
-            fileId: btn.getAttribute("data-dl-fileid")
-          });
-          window.LEVMS_DOCX.triggerBase64Download(res.fileBase64, res.fileName, res.mimeType);
-          toast("Downloaded " + res.fileName);
-        } catch (err) {
-          toast(err.message);
-        }
+          try {
+            const res = await window.LEVMS_API.call("downloadManuscriptProxy", {
+              manuscriptId: m.manuscriptId,
+              fileId: btn.getAttribute("data-dl-fileid")
+            });
+            window.LEVMS_DOCX.triggerBase64Download(res.fileBase64, res.fileName, res.mimeType);
+            toast("Downloaded " + res.fileName);
+          } catch (err) {
+            toast(err.message);
+          }
         });
       };
     });
@@ -1480,7 +2318,7 @@
     // Author multi-file package upload
     const upBtn = document.getElementById("uploadPackageBtn");
     if (upBtn) {
-      upBtn.onclick = async function () {
+      upBtn.onclick = function () {
         const slots = [
           { id: "upAnonDocx", category: "ANONYMOUS_MANUSCRIPT" },
           { id: "upTitlePage", category: "TITLE_PAGE" },
@@ -1492,10 +2330,7 @@
           const el = document.getElementById(s.id);
           if (el && el.files && el.files[0]) picked.push({ file: el.files[0], category: s.category });
         });
-        if (picked.length === 0) {
-          toast("Please choose at least one file to upload.");
-          return;
-        }
+        if (picked.length === 0) { toast("Please choose at least one file to upload."); return; }
         if (!hasAnonAlready && !picked.some(function (p) { return p.category === "ANONYMOUS_MANUSCRIPT"; })) {
           toast("Please include the Anonymous Manuscript (.docx) in your initial upload for this round.");
           return;
@@ -1504,62 +2339,89 @@
           toast("Please confirm both double-blind and ethics declarations.");
           return;
         }
-
-        upBtn.disabled = true;
-        upBtn.textContent = "Processing & Uploading File Package...";
-        try {
-          const preparedFiles = [];
-          for (let i = 0; i < picked.length; i++) {
-            const item = await window.LEVMS_DOCX.prepareCategorizedFile(picked[i].file, picked[i].category);
-            preparedFiles.push(item);
-          }
-          const res = await window.LEVMS_API.call("submitManuscript", {
-            manuscriptId: m.manuscriptId,
-            files: preparedFiles,
-            declarations: {
-              doubleBlindConfirmed: true,
-              ethicsConfirmed: true,
-              aiDisclosure: document.getElementById("declAiNote").value
+        withBtnBusy(upBtn, "Scrubbing & Uploading...", async function () {
+          try {
+            const preparedFiles = [];
+            for (let i = 0; i < picked.length; i++) {
+              const item = await window.LEVMS_DOCX.prepareCategorizedFile(picked[i].file, picked[i].category);
+              preparedFiles.push(item);
             }
-          });
-          await loadTabContent("manuscripts");
-          renderAll();
-          const refreshed = state.manuscripts.find(function (x) { return x.manuscriptId === m.manuscriptId; });
-          if (refreshed) openManuscriptModal(refreshed);
-          else closeModal();
-          toast("Uploaded " + (res.uploadedFiles ? res.uploadedFiles.length : preparedFiles.length) + " file(s) successfully.");
-        } catch (err) {
-          toast(err.message, 6500);
-          upBtn.disabled = false;
-          upBtn.textContent = "Scrub & Upload Selected File(s)";
-        }
+            const res = await window.LEVMS_API.call("submitManuscript", {
+              manuscriptId: m.manuscriptId,
+              files: preparedFiles,
+              declarations: {
+                doubleBlindConfirmed: true,
+                ethicsConfirmed: true,
+                aiDisclosure: document.getElementById("declAiNote").value
+              }
+            });
+            await loadTabContent("manuscripts");
+            renderAll();
+            const refreshed = state.manuscripts.find(function (x) { return x.manuscriptId === m.manuscriptId; });
+            if (refreshed) openManuscriptModal(refreshed);
+            else closeModal();
+            toast("Uploaded " + (res.uploadedFiles ? res.uploadedFiles.length : preparedFiles.length) + " file(s) successfully.");
+          } catch (err) {
+            toast(err.message, 6500);
+          }
+        });
       };
     }
 
-    // Update shared files for an already-invited reviewer
-    Array.from(document.querySelectorAll("[data-save-rev-files]")).forEach(function (btn) {
-      btn.onclick = async function () {
-        const revId = btn.getAttribute("data-save-rev-files");
-        const chks = Array.from(document.querySelectorAll('[data-rev-share="' + revId + '"]:checked'));
-        const selectedIds = chks.map(function (c) { return c.value; });
-        btn.disabled = true;
-        try {
-          const res = await window.LEVMS_API.call("updateReviewerSharedFiles", {
-            manuscriptId: m.manuscriptId,
-            reviewId: revId,
-            sharedFileIds: selectedIds
+    // Reviewer link copy / rotate / remind / withdraw / shared files
+    const wireRevLink = function (attr, forceNew) {
+      Array.from(document.querySelectorAll("[" + attr + "]")).forEach(function (btn) {
+        btn.onclick = function () {
+          const revId = btn.getAttribute(attr);
+          withBtnBusy(btn, forceNew ? "Rotating..." : "Loading...", async function () {
+            try {
+              const res = await window.LEVMS_API.call("regenerateReviewerLink", { reviewId: revId, forceNew: forceNew });
+              const box = document.getElementById("revLinkBox-" + revId);
+              if (box) box.innerHTML = '<input type="text" readonly value="' + esc(res.oneClickUrl) + '" onclick="this.select()">';
+              copyToClipboard(res.oneClickUrl, res.rotated ? "New reviewer link generated and copied!" : "Reviewer one-click link copied!");
+            } catch (err) { toast(err.message); }
           });
-          await loadTabContent("manuscripts");
-          toast(res.message);
-        } catch (err) {
-          toast(err.message);
-        } finally {
-          btn.disabled = false;
+        };
+      });
+    };
+    wireRevLink("data-copy-rev-link", false);
+    wireRevLink("data-rotate-rev-link", true);
+
+    Array.from(document.querySelectorAll("[data-remind-rev-idx]")).forEach(function (btn) {
+      btn.onclick = function () {
+        const revObj = (m.reviews || [])[Number(btn.getAttribute("data-remind-rev-idx"))];
+        if (revObj) {
+          openReminderModal({
+            targetType: "REVIEWER",
+            reviewId: revObj.reviewId,
+            submissionId: m.submissionId,
+            recipientName: revObj.reviewerName,
+            recipientEmail: revObj.reviewerEmail,
+            returnMs: m
+          });
         }
       };
     });
 
-    // Withdraw chapter invitation button
+    Array.from(document.querySelectorAll("[data-save-rev-files]")).forEach(function (btn) {
+      btn.onclick = function () {
+        const revId = btn.getAttribute("data-save-rev-files");
+        const chks = Array.from(document.querySelectorAll('[data-rev-share="' + revId + '"]:checked'));
+        const selectedIds = chks.map(function (c) { return c.value; });
+        withBtnBusy(btn, "Saving...", async function () {
+          try {
+            const res = await window.LEVMS_API.call("updateReviewerSharedFiles", {
+              manuscriptId: m.manuscriptId,
+              reviewId: revId,
+              sharedFileIds: selectedIds
+            });
+            await loadTabContent("manuscripts");
+            toast(res.message);
+          } catch (err) { toast(err.message); }
+        });
+      };
+    });
+
     const wdChapBtn = document.getElementById("withdrawChapterBtn");
     if (wdChapBtn) {
       wdChapBtn.onclick = function () {
@@ -1575,7 +2437,6 @@
       };
     }
 
-    // Withdraw individual reviewer invitation buttons
     Array.from(document.querySelectorAll("[data-withdraw-rev-idx]")).forEach(function (btn) {
       btn.onclick = function () {
         const revObj = (m.reviews || [])[Number(btn.getAttribute("data-withdraw-rev-idx"))];
@@ -1583,7 +2444,6 @@
       };
     });
 
-    // Invite new reviewer with selected files + CC
     const invBtn = document.getElementById("sendRevInviteBtn");
     if (invBtn) {
       invBtn.onclick = function () {
@@ -1599,10 +2459,11 @@
               personalNote: document.getElementById("invRevNote").value,
               sharedFileIds: sharedFileIds
             }, ccData));
-            document.getElementById("generatedLinkBox").innerHTML =
-              '<strong>One-Click Reviewer Link Ready (' + sharedFileIds.length + ' file(s) shared):</strong><br><input type="text" readonly value="' + esc(res.oneClickUrl) + '" onclick="this.select()">';
             await loadTabContent("manuscripts");
-            toast("Reviewer invited!" + (res.ccSent ? " CC: " + res.ccSent + "." : "") + (res.emailWarning ? " (" + res.emailWarning + ")" : ""));
+            renderAll();
+            const refreshed = state.manuscripts.find(function (x) { return x.manuscriptId === m.manuscriptId; });
+            if (refreshed) openManuscriptModal(refreshed);
+            copyToClipboard(res.oneClickUrl, "Reviewer invited & one-click link copied!" + (res.emailWarning ? " (" + res.emailWarning + ")" : ""));
           } catch (err) {
             toast(err.message, 6000);
           }
@@ -1613,12 +2474,17 @@
     const msDecBtn = document.getElementById("saveMsDecisionBtn");
     if (msDecBtn) {
       msDecBtn.onclick = function () {
+        const decVal = document.getElementById("msDecSelect").value;
+        if (!decVal) {
+          toast("Please select a manuscript decision first.");
+          return;
+        }
         withBtnBusy(msDecBtn, "Recording & sending...", async function () {
           try {
             const ccData = collectCcPayload("msDec", true);
             const res = await window.LEVMS_API.call("recordManuscriptDecision", Object.assign({
               manuscriptId: m.manuscriptId,
-              decision: document.getElementById("msDecSelect").value,
+              decision: decVal,
               nextDeadline: document.getElementById("msNextDeadline").value,
               editorComments: document.getElementById("msEditorComments").value,
               sendEmail: document.getElementById("msDecSendEmailChk").checked
@@ -1635,59 +2501,168 @@
     }
   }
 
-  // ---- 5. BOOKS & CO-EDITOR ACCOUNT MANAGEMENT ----
+  // ---- 5. BOOKS, CUSTOM FORM SCHEMAS & TEAM DIRECTORY ----
   function renderBooksAndRolesView(container) {
+    const editBook = state.editingBookCode ? getBookByCode(state.editingBookCode) : null;
+
     const bookRows = state.books.length === 0
-      ? '<tr><td colspan="5" class="muted">No edited volumes configured yet. Create your first volume below.</td></tr>'
+      ? '<tr><td colspan="6" class="muted">No edited volumes configured yet. Create your first volume below.</td></tr>'
       : state.books.map(function (b) {
-          return '<tr><td class="mono"><strong>' + esc(b.bookCode) + '</strong></td><td><strong>' + esc(b.title) + '</strong><br><span class="muted">Sender: ' + esc(b.senderName) + '</span></td><td>Leads: ' + esc(b.leadEditorEmails.join(", ")) + '<br>Co-Eds: ' + esc(b.coEditorEmails.join(", ") || "None") + '</td><td><span class="badge">' + esc(b.visibility) + '</span></td><td>Abs: ' + esc(b.abstractDeadline || "—") + '<br>Full: ' + esc(b.manuscriptDeadline || "—") + '</td></tr>';
+          return [
+            '<tr>',
+            '  <td class="mono"><strong>' + esc(b.bookCode) + '</strong></td>',
+            '  <td><strong>' + esc(b.title) + '</strong>' + (b.subtitle ? '<br><span class="muted">' + esc(b.subtitle) + '</span>' : '') + '<br><span class="muted" style="font-size:0.78rem;">Sender: ' + esc(b.senderName) + ' &middot; Reply-To: ' + esc(b.replyToEmail) + '</span></td>',
+            '  <td style="font-size:0.83rem;"><strong>Leads:</strong> ' + esc(b.leadEditorEmails.join(", ")) + '<br><strong>Co-Eds:</strong> ' + esc(b.coEditorEmails.join(", ") || "None") + '</td>',
+            '  <td><span class="badge">' + esc(b.visibility) + '</span></td>',
+            '  <td style="font-size:0.82rem;">Abs: ' + esc(b.abstractDeadline || "—") + '<br>Full: ' + esc(b.manuscriptDeadline || "—") + '<br>Rev: ' + esc(b.revisionDeadline || "—") + '</td>',
+            '  <td><div class="flex-row"><button type="button" class="btn btn-sm" data-edit-book="' + esc(b.bookCode) + '">Edit</button><button type="button" class="btn btn-sm" data-schema-book="' + esc(b.bookCode) + '">Edit Forms</button></div></td>',
+            '</tr>'
+          ].join("");
         }).join("");
 
-    const bookOpts = '<option value="">(Optional: Assign directly to a Book)</option>' + state.books.map(function (b) {
+    const bookOpts = '<option value="">(Optional: Assign directly to a Volume)</option>' + state.books.map(function (b) {
       return '<option value="' + esc(b.bookCode) + '">' + esc(b.bookCode + " — " + b.title) + '</option>';
     }).join("");
+
+    const qUser = (state.userSearch || "").toLowerCase().trim();
+    const filteredUsers = (state.users || []).filter(function (u) {
+      if (!qUser) return true;
+      return [u.fullName, u.email, u.affiliation, (u.roles || []).join(" ")].join(" ").toLowerCase().indexOf(qUser) !== -1;
+    });
+
+    const userRows = !state.loadedTabs.users
+      ? '<tr><td colspan="5" class="muted"><span class="inline-spinner"></span> Loading team &amp; user directory...</td></tr>'
+      : (filteredUsers.length === 0
+          ? '<tr><td colspan="5" class="muted">No accounts match your filter.</td></tr>'
+          : filteredUsers.map(function (u) {
+              const roleBadges = (u.roles || []).map(function (r) {
+                const cls = r === "ADMIN" ? "badge-inverted" : (r === "LEAD_EDITOR" ? "badge-blue" : (r === "CO_EDITOR" ? "badge-green" : ""));
+                return '<span class="badge ' + cls + '">' + esc(r) + '</span>';
+              }).join(" ");
+              const pwdBadge = u.hasPassword
+                ? '<span class="badge badge-green">Password Set</span>'
+                : '<span class="badge badge-outline">OTP / Link Only</span>';
+              return [
+                '<tr>',
+                '  <td><strong>' + esc(u.fullName) + '</strong><br><span class="mono muted">' + esc(u.email) + '</span></td>',
+                '  <td class="muted">' + esc(u.affiliation || "—") + '</td>',
+                '  <td>' + roleBadges + '</td>',
+                '  <td>' + pwdBadge + (u.lastLoginAt ? '<br><span class="muted" style="font-size:0.75rem;">Last: ' + esc(formatShortDateTime(u.lastLoginAt)) + '</span>' : '') + '</td>',
+                '  <td><button type="button" class="btn btn-sm" data-prefill-user="' + esc(u.email) + '">Edit</button></td>',
+                '</tr>'
+              ].join("");
+            }).join(""));
 
     container.innerHTML = [
       '<div class="panel">',
       '  <div class="panel-header"><h2 class="panel-title">Active Edited Volumes</h2></div>',
       '  <div class="panel-body">',
-      '    <div class="table-wrap mb-1"><table class="data-table"><thead><tr><th>Code</th><th>Volume Title &amp; Email Sender Name</th><th>Editorial Team</th><th>Visibility</th><th>Deadlines</th></tr></thead><tbody>' + bookRows + '</tbody></table></div>',
-      '    <div class="subcard">',
-      '      <strong>Create or Update an Edited Volume</strong>',
+      '    <div class="table-wrap mb-1"><table class="data-table"><thead><tr><th>Code</th><th>Volume Title &amp; Sender</th><th>Editorial Team</th><th>Visibility</th><th>Deadlines</th><th>Actions</th></tr></thead><tbody>' + bookRows + '</tbody></table></div>',
+      '    <div class="subcard" id="bookFormCard">',
+      '      <div class="flex-row" style="justify-content:space-between;">',
+      '        <strong>' + (editBook ? ('Editing Volume: ' + esc(editBook.bookCode)) : 'Create a New Edited Volume') + '</strong>',
+      editBook ? '        <button type="button" class="btn btn-sm" id="cancelEditBookBtn">Switch to Create New</button>' : '',
+      '      </div>',
       '      <form id="saveBookForm" class="mt-1">',
       '        <div class="form-grid">',
-      '          <div class="field"><label>Short BookCode (e.g., STEM27) *</label><input type="text" id="bkCode" required placeholder="STEM27"></div>',
-      '          <div class="field"><label>Volume Title *</label><input type="text" id="bkTitle" required placeholder="Language Transitions in Higher Education STEM"></div>',
-      '          <div class="field"><label>Custom Email Sender Name *</label><input type="text" id="bkSender" required placeholder="STEM27 Editorial Office"></div>',
-      '          <div class="field"><label>Reply-To Email</label><input type="email" id="bkReply" value="' + esc(state.user.email) + '"></div>',
-      '          <div class="field"><label>Visibility</label><select id="bkVis"><option value="PUBLIC">PUBLIC (Open Call)</option><option value="INVITE_ONLY">INVITE_ONLY</option><option value="ARCHIVED">ARCHIVED</option></select></div>',
-      '          <div class="field"><label>Abstract Deadline</label><input type="date" id="bkAbsDue"></div>',
-      '          <div class="field"><label>Full Manuscript Deadline</label><input type="date" id="bkMsDue"></div>',
-      '          <div class="field"><label>Lead Editor Emails (comma-separated)</label><input type="text" id="bkLeads" value="' + esc(state.user.email) + '"></div>',
+      '          <div class="field"><label>Short BookCode (e.g., LTI2027) *</label><input type="text" id="bkCode" required value="' + esc(editBook ? editBook.bookCode : "") + '"' + (editBook ? ' readonly style="background:#f1f5f9;"' : ' placeholder="LTI2027"') + '></div>',
+      '          <div class="field"><label>Volume Title *</label><input type="text" id="bkTitle" required value="' + esc(editBook ? editBook.title : "") + '"></div>',
+      '          <div class="field"><label>Subtitle (Optional)</label><input type="text" id="bkSubtitle" value="' + esc(editBook ? editBook.subtitle : "") + '"></div>',
+      '          <div class="field"><label>Custom Email Sender Name *</label><input type="text" id="bkSender" required value="' + esc(editBook ? editBook.senderName : "") + '"></div>',
+      '          <div class="field"><label>Reply-To Email</label><input type="email" id="bkReply" value="' + esc(editBook ? editBook.replyToEmail : state.user.email) + '"></div>',
+      '          <div class="field"><label>Visibility</label><select id="bkVis">',
+      '            <option value="PUBLIC"' + (editBook && editBook.visibility === "PUBLIC" ? " selected" : "") + '>PUBLIC (Open Call)</option>',
+      '            <option value="INVITE_ONLY"' + (editBook && editBook.visibility === "INVITE_ONLY" ? " selected" : "") + '>INVITE_ONLY</option>',
+      '            <option value="ARCHIVED"' + (editBook && editBook.visibility === "ARCHIVED" ? " selected" : "") + '>ARCHIVED</option>',
+      '          </select></div>',
+      '          <div class="field"><label>Abstract Deadline</label><input type="date" id="bkAbsDue" value="' + esc(editBook ? toIsoDateForInput(editBook.abstractDeadline) : "") + '"></div>',
+      '          <div class="field"><label>Full Manuscript Deadline</label><input type="date" id="bkMsDue" value="' + esc(editBook ? toIsoDateForInput(editBook.manuscriptDeadline) : "") + '"></div>',
+      '          <div class="field"><label>Revision Deadline</label><input type="date" id="bkRevDue" value="' + esc(editBook ? toIsoDateForInput(editBook.revisionDeadline) : "") + '"></div>',
       '        </div>',
-      '        <div class="field"><label>Co-Editor Emails (comma-separated)</label><input type="text" id="bkCoEds" placeholder="coeditor1@uni.edu, coeditor2@uni.edu"></div>',
-      '        <button type="submit" class="btn btn-primary">Save Volume Configuration</button>',
+      '        <div class="form-grid">',
+      '          <div class="field"><label>Lead Editor Emails (comma-separated)</label><input type="text" id="bkLeads" value="' + esc(editBook ? editBook.leadEditorEmails.join(", ") : state.user.email) + '"></div>',
+      '          <div class="field"><label>Co-Editor Emails (comma-separated)</label><input type="text" id="bkCoEds" value="' + esc(editBook ? editBook.coEditorEmails.join(", ") : "") + '" placeholder="coeditor1@uni.edu, coeditor2@uni.edu"></div>',
+      '        </div>',
+      '        <button type="submit" class="btn btn-primary">' + (editBook ? ('Save Changes to ' + esc(editBook.bookCode)) : 'Create Volume') + '</button>',
       '      </form>',
       '    </div>',
       '  </div>',
       '</div>',
       '<div class="panel">',
-      '  <div class="panel-header"><h2 class="panel-title">Add / Update Co-Editor &amp; Team Accounts (Zero-Quota Password Setup)</h2></div>',
+      '  <div class="panel-header"><h2 class="panel-title">Editorial Team &amp; User Accounts (' + (state.users || []).length + ')</h2></div>',
       '  <div class="panel-body">',
-      '    <form id="upsertUserForm">',
-      '      <div class="form-grid">',
-      '        <div class="field"><label>Colleague Email *</label><input type="email" id="usrEmail" required></div>',
-      '        <div class="field"><label>Full Name *</label><input type="text" id="usrName" required></div>',
-      '        <div class="field"><label>Affiliation</label><input type="text" id="usrAffil"></div>',
-      '        <div class="field"><label>Temporary Password (min 8 chars) *</label><input type="text" id="usrTempPwd" minlength="8" required placeholder="Welcome2026!"></div>',
-      '        <div class="field"><label>System Role</label><select id="usrRole"><option value="CO_EDITOR">CO_EDITOR (Screens Abstracts &amp; Manages Reviews)</option><option value="LEAD_EDITOR">LEAD_EDITOR (Full Book Decision Authority)</option><option value="AUTHOR">AUTHOR</option></select></div>',
-      '        <div class="field"><label>Assign to Volume</label><select id="usrBookCode">' + bookOpts + '</select></div>',
-      '      </div>',
-      '      <button type="submit" class="btn btn-primary">Create / Update Account</button>',
-      '    </form>',
+      '    <div class="subcard">',
+      '      <strong>Create or Update Team Account (Zero-Quota Password Setup)</strong>',
+      '      <form id="upsertUserForm" class="mt-1">',
+      '        <div class="form-grid">',
+      '          <div class="field"><label>Email *</label><input type="email" id="usrEmail" required></div>',
+      '          <div class="field"><label>Full Name *</label><input type="text" id="usrName" required></div>',
+      '          <div class="field"><label>Affiliation</label><input type="text" id="usrAffil"></div>',
+      '          <div class="field"><label>Password (min 8 chars &mdash; leave blank to keep current)</label><input type="text" id="usrTempPwd" minlength="8" placeholder="Leave blank when updating roles only"></div>',
+      '          <div class="field"><label>System Role</label><select id="usrRole"><option value="CO_EDITOR">CO_EDITOR (Screens Abstracts &amp; Manages Reviews)</option><option value="LEAD_EDITOR">LEAD_EDITOR (Full Book Decision Authority)</option><option value="AUTHOR">AUTHOR</option></select></div>',
+      '          <div class="field"><label>Assign to Volume</label><select id="usrBookCode">' + bookOpts + '</select></div>',
+      '        </div>',
+      '        <button type="submit" class="btn btn-primary">Save Account</button>',
+      '      </form>',
+      '    </div>',
+      '    <div class="filter-bar">',
+      '      <input type="search" id="userSearchInput" placeholder="Filter users by name, email, affiliation, or role..." value="' + esc(state.userSearch || "") + '">',
+      '      <span class="muted">Showing ' + filteredUsers.length + ' account(s)</span>',
+      '    </div>',
+      '    <div class="table-wrap" style="max-height:420px;overflow-y:auto;">',
+      '      <table class="data-table"><thead><tr><th>Name &amp; Email</th><th>Affiliation</th><th>Roles</th><th>Auth Status</th><th>Action</th></tr></thead><tbody>' + userRows + '</tbody></table>',
+      '    </div>',
       '  </div>',
       '</div>'
     ].join("\n");
+
+    Array.from(container.querySelectorAll("[data-edit-book]")).forEach(function (btn) {
+      btn.onclick = function () {
+        state.editingBookCode = btn.getAttribute("data-edit-book");
+        renderBooksAndRolesView(container);
+        document.getElementById("bookFormCard").scrollIntoView({ behavior: "smooth", block: "center" });
+      };
+    });
+
+    const cancelEditBk = document.getElementById("cancelEditBookBtn");
+    if (cancelEditBk) {
+      cancelEditBk.onclick = function () {
+        state.editingBookCode = "";
+        renderBooksAndRolesView(container);
+      };
+    }
+
+    Array.from(container.querySelectorAll("[data-schema-book]")).forEach(function (btn) {
+      btn.onclick = function () {
+        const bk = getBookByCode(btn.getAttribute("data-schema-book"));
+        if (bk) openBookFormSchemasModal(bk);
+      };
+    });
+
+    Array.from(container.querySelectorAll("[data-prefill-user]")).forEach(function (btn) {
+      btn.onclick = function () {
+        const em = btn.getAttribute("data-prefill-user");
+        const u = (state.users || []).find(function (x) { return x.email === em; });
+        if (!u) return;
+        document.getElementById("usrEmail").value = u.email;
+        document.getElementById("usrName").value = u.fullName;
+        document.getElementById("usrAffil").value = u.affiliation || "";
+        document.getElementById("usrTempPwd").value = "";
+        const roleEl = document.getElementById("usrRole");
+        if (u.roles.indexOf("LEAD_EDITOR") !== -1) roleEl.value = "LEAD_EDITOR";
+        else if (u.roles.indexOf("CO_EDITOR") !== -1) roleEl.value = "CO_EDITOR";
+        else roleEl.value = "AUTHOR";
+        document.getElementById("upsertUserForm").scrollIntoView({ behavior: "smooth", block: "center" });
+        toast("Loaded " + u.fullName + " into account form.");
+      };
+    });
+
+    document.getElementById("userSearchInput").oninput = function (e) {
+      state.userSearch = e.target.value;
+      renderBooksAndRolesView(container);
+      const inp = document.getElementById("userSearchInput");
+      if (inp) { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); }
+    };
 
     document.getElementById("saveBookForm").onsubmit = function (e) {
       e.preventDefault();
@@ -1697,15 +2672,18 @@
           const res = await window.LEVMS_API.call("saveBook", {
             bookCode: document.getElementById("bkCode").value,
             title: document.getElementById("bkTitle").value,
+            subtitle: document.getElementById("bkSubtitle").value,
             senderName: document.getElementById("bkSender").value,
             replyToEmail: document.getElementById("bkReply").value,
             visibility: document.getElementById("bkVis").value,
             abstractDeadline: document.getElementById("bkAbsDue").value,
             manuscriptDeadline: document.getElementById("bkMsDue").value,
+            revisionDeadline: document.getElementById("bkRevDue").value,
             leadEditorEmails: document.getElementById("bkLeads").value,
             coEditorEmails: document.getElementById("bkCoEds").value
           });
           state.selectedBookCode = res.book.bookCode;
+          state.editingBookCode = "";
           await refreshAuthenticatedData();
           toast(res.message);
         } catch (err) {
@@ -1728,58 +2706,7 @@
             bookCode: document.getElementById("usrBookCode").value
           });
           e.target.reset();
-          await refreshAuthenticatedData();
-          toast(res.message);
-        } catch (err) {
-          toast(err.message);
-        }
-      });
-    };
-  }
-
-  // ---- 6. EMAIL TEMPLATES EDITOR ----
-  function renderTemplatesView(container) {
-    const opts = state.templates.map(function (t, idx) {
-      return '<option value="' + idx + '">' + esc(t.templateKey + " [" + t.bookCode + "]") + '</option>';
-    }).join("");
-
-    container.innerHTML = [
-      '<div class="panel">',
-      '  <div class="panel-header"><h2 class="panel-title">Customizable Email Templates</h2></div>',
-      '  <div class="panel-body">',
-      '    <div class="callout">Supported placeholders: <code>{{AUTHOR_NAME}}</code>, <code>{{BOOK_TITLE}}</code>, <code>{{BOOK_CODE}}</code>, <code>{{SUBMISSION_ID}}</code>, <code>{{CHAPTER_TITLE}}</code>, <code>{{EDITOR_COMMENTS}}</code>, <code>{{DEADLINE}}</code> (formatted <code>dd/mm/yyyy</code>), <code>{{ACTION_URL}}</code> (auto-inserts One-Click Author/Reviewer Link on invitations &amp; revisions), <code>{{PORTAL_URL}}</code>.</div>',
-      '    <div class="field"><label>Select Template to Inspect / Edit</label><select id="tplSelect">' + opts + '</select></div>',
-      '    <div class="field"><label>Book Override Code (Keep DEFAULT or enter specific BookCode like STEM27)</label><input type="text" id="tplBookCode"></div>',
-      '    <div class="field"><label>Email Subject</label><input type="text" id="tplSubject"></div>',
-      '    <div class="field"><label>Email Body</label><textarea id="tplBody" rows="9"></textarea></div>',
-      '    <button class="btn btn-primary" id="saveTplBtn">Save Email Template</button>',
-      '  </div>',
-      '</div>'
-    ].join("\n");
-
-    const populate = function (idx) {
-      const t = state.templates[idx];
-      if (!t) return;
-      document.getElementById("tplBookCode").value = t.bookCode;
-      document.getElementById("tplSubject").value = t.subjectTemplate;
-      document.getElementById("tplBody").value = t.bodyTemplate;
-    };
-    const sel = document.getElementById("tplSelect");
-    sel.onchange = function () { populate(Number(sel.value)); };
-    if (state.templates.length) populate(0);
-
-    document.getElementById("saveTplBtn").onclick = function (e) {
-      const base = state.templates[Number(sel.value)];
-      if (!base) return;
-      withBtnBusy(e.currentTarget, "Saving template...", async function () {
-        try {
-          const res = await window.LEVMS_API.call("saveEmailTemplate", {
-            templateKey: base.templateKey,
-            bookCode: document.getElementById("tplBookCode").value,
-            subjectTemplate: document.getElementById("tplSubject").value,
-            bodyTemplate: document.getElementById("tplBody").value
-          });
-          await loadTabContent("templates");
+          await loadTabContent("booksRoles");
           renderAll();
           toast(res.message);
         } catch (err) {
@@ -1789,10 +2716,354 @@
     };
   }
 
-  // ---- 7. ONE-CLICK TOKENIZED REVIEWER PORTAL (?reviewToken=...) ----
+  function openBookFormSchemasModal(bk) {
+    let revItems = (bk.reviewFormSchema || []).map(function (x) { return Object.assign({}, x); });
+    let absItems = (bk.abstractFormSchema || []).map(function (x) { return Object.assign({}, x); });
+
+    const renderBuilder = function () {
+      const renderList = function (items, prefix) {
+        if (!items.length) return '<p class="muted">No custom fields defined yet.</p>';
+        return items.map(function (item, idx) {
+          return [
+            '<div class="schema-row">',
+            '  <input type="text" data-' + prefix + '-label="' + idx + '" value="' + esc(item.label || "") + '" placeholder="Field / Criterion Label">',
+            '  <select data-' + prefix + '-type="' + idx + '"><option value="textarea"' + (item.type !== "text" ? " selected" : "") + '>Long Text</option><option value="text"' + (item.type === "text" ? " selected" : "") + '>Short Text</option></select>',
+            '  <label style="display:inline-flex;align-items:center;gap:0.25rem;font-size:0.78rem;margin:0;"><input type="checkbox" data-' + prefix + '-req="' + idx + '"' + (item.required ? " checked" : "") + ' style="width:auto;"> Req.</label>',
+            '  <button type="button" class="btn btn-danger btn-sm" data-' + prefix + '-del="' + idx + '">&times;</button>',
+            '</div>'
+          ].join("");
+        }).join("");
+      };
+
+      openModal("Customize Forms &amp; Peer Review Rubric &mdash; " + esc(bk.bookCode), [
+        '<div class="callout">Customize the qualitative Peer Review Rubric questions shown to reviewers (and displayed back to editors &amp; authors) as well as any extra Abstract Submission fields for <strong>' + esc(bk.bookCode) + '</strong>.</div>',
+        '<div class="subcard">',
+        '  <div class="flex-row" style="justify-content:space-between;margin-bottom:0.5rem;"><strong>Peer Review Rubric Criteria (' + revItems.length + ')</strong><button type="button" class="btn btn-sm" id="addRevCritBtn">+ Add Criterion</button></div>',
+        renderList(revItems, "rev"),
+        '</div>',
+        '<div class="subcard">',
+        '  <div class="flex-row" style="justify-content:space-between;margin-bottom:0.5rem;"><strong>Custom Abstract Form Fields (' + absItems.length + ')</strong><button type="button" class="btn btn-sm" id="addAbsFieldBtn">+ Add Abstract Field</button></div>',
+        renderList(absItems, "abs"),
+        '</div>',
+        '<div class="flex-row">',
+        '  <button type="button" class="btn btn-primary" id="saveSchemasBtn">Save Form Schemas</button>',
+        '  <button type="button" class="btn" id="cancelSchemasBtn">Cancel</button>',
+        '</div>'
+      ].join(""), { wide: true });
+
+      const syncFromDom = function () {
+        revItems.forEach(function (it, idx) {
+          const l = document.querySelector('[data-rev-label="' + idx + '"]');
+          const t = document.querySelector('[data-rev-type="' + idx + '"]');
+          const r = document.querySelector('[data-rev-req="' + idx + '"]');
+          if (l) it.label = l.value.trim();
+          if (t) it.type = t.value;
+          if (r) it.required = r.checked;
+        });
+        absItems.forEach(function (it, idx) {
+          const l = document.querySelector('[data-abs-label="' + idx + '"]');
+          const t = document.querySelector('[data-abs-type="' + idx + '"]');
+          const r = document.querySelector('[data-abs-req="' + idx + '"]');
+          if (l) it.label = l.value.trim();
+          if (t) it.type = t.value;
+          if (r) it.required = r.checked;
+        });
+      };
+
+      document.getElementById("addRevCritBtn").onclick = function () {
+        syncFromDom();
+        revItems.push({ id: "crit_" + Date.now().toString(36), label: "", type: "textarea", required: true });
+        renderBuilder();
+      };
+      document.getElementById("addAbsFieldBtn").onclick = function () {
+        syncFromDom();
+        absItems.push({ id: "absf_" + Date.now().toString(36), label: "", type: "text", required: false });
+        renderBuilder();
+      };
+      Array.from(document.querySelectorAll("[data-rev-del]")).forEach(function (btn) {
+        btn.onclick = function () { syncFromDom(); revItems.splice(Number(btn.getAttribute("data-rev-del")), 1); renderBuilder(); };
+      });
+      Array.from(document.querySelectorAll("[data-abs-del]")).forEach(function (btn) {
+        btn.onclick = function () { syncFromDom(); absItems.splice(Number(btn.getAttribute("data-abs-del")), 1); renderBuilder(); };
+      });
+      document.getElementById("cancelSchemasBtn").onclick = closeModal;
+      document.getElementById("saveSchemasBtn").onclick = function (e) {
+        syncFromDom();
+        const cleanRev = revItems.filter(function (x) { return x.label; });
+        const cleanAbs = absItems.filter(function (x) { return x.label; });
+        if (!cleanRev.length) { toast("Keep at least 1 Peer Review Rubric criterion."); return; }
+        withBtnBusy(e.currentTarget, "Saving schemas...", async function () {
+          try {
+            const res = await window.LEVMS_API.call("saveBook", {
+              bookCode: bk.bookCode,
+              title: bk.title,
+              reviewFormSchema: cleanRev,
+              abstractFormSchema: cleanAbs
+            });
+            closeModal();
+            await refreshAuthenticatedData();
+            toast(res.message);
+          } catch (err) { toast(err.message); }
+        });
+      };
+    };
+
+    renderBuilder();
+  }
+
+  // ---- 6. EMAIL TEMPLATES STUDIO (LIVE PREVIEW + PLACEHOLDER CHIPS + TEST SEND) ----
+  function renderTemplatesView(container) {
+    let selectedIdx = 0;
+    if (state.selectedTplKey) {
+      const hit = state.templates.findIndex(function (t) {
+        return t.templateKey === state.selectedTplKey && (!state.selectedTplBook || t.bookCode === state.selectedTplBook);
+      });
+      if (hit >= 0) selectedIdx = hit;
+    }
+
+    const opts = state.templates.map(function (t, idx) {
+      return '<option value="' + idx + '"' + (idx === selectedIdx ? " selected" : "") + '>' + esc(t.templateKey + " [" + t.bookCode + "]") + '</option>';
+    }).join("");
+
+    const placeholders = [
+      "{{AUTHOR_NAME}}", "{{BOOK_TITLE}}", "{{BOOK_CODE}}", "{{SUBMISSION_ID}}",
+      "{{CHAPTER_TITLE}}", "{{EDITOR_COMMENTS}}", "{{DEADLINE}}", "{{ACTION_URL}}", "{{PORTAL_URL}}"
+    ];
+    const chipsHtml = placeholders.map(function (p) {
+      return '<button type="button" class="chip-btn" data-insert-ph="' + esc(p) + '">' + esc(p) + '</button>';
+    }).join("");
+
+    container.innerHTML = [
+      '<div class="panel">',
+      '  <div class="panel-header"><h2 class="panel-title">Email Templates Studio</h2><span class="badge badge-blue">' + state.templates.length + ' Templates</span></div>',
+      '  <div class="panel-body">',
+      '    <div class="tpl-split">',
+      '      <div>',
+      '        <div class="form-grid">',
+      '          <div class="field"><label>Template to Edit</label><select id="tplSelect">' + opts + '</select></div>',
+      '          <div class="field"><label>Scope (DEFAULT or specific BookCode)</label><input type="text" id="tplBookCode"></div>',
+      '        </div>',
+      '        <div class="field"><label>Email Subject</label><input type="text" id="tplSubject"></div>',
+      '        <div class="field"><label>Click any placeholder chip to insert into the email body:</label><div class="chip-bar">' + chipsHtml + '</div></div>',
+      '        <div class="field"><label>Email Body</label><textarea id="tplBody" rows="13"></textarea></div>',
+      '        <div id="tplWordingHint"></div>',
+      '        <div class="flex-row">',
+      '          <button class="btn btn-primary" id="saveTplBtn">Save Email Template</button>',
+      '          <button class="btn" id="sendTestTplBtn">Send Test Email to Myself (' + esc(state.user.email) + ')</button>',
+      '        </div>',
+      '      </div>',
+      '      <div>',
+      '        <div class="subcard" style="margin-bottom:0;">',
+      '          <strong>Live Rendered Preview (Sample Chapter)</strong>',
+      '          <div class="email-preview-frame mt-1" id="tplLivePreview"></div>',
+      '        </div>',
+      '      </div>',
+      '    </div>',
+      '  </div>',
+      '</div>'
+    ].join("\n");
+
+    const updateLivePreview = function () {
+      const bk = getBookByCode(state.selectedBookCode) || state.books[0] || {
+        bookCode: "LTI2027",
+        title: "Sample Edited Volume",
+        senderName: "Editorial Team",
+        manuscriptDeadline: "28/02/2027"
+      };
+      const baseUrl = ((state.systemHealth && state.systemHealth.frontendUrl) || window.location.href.split("?")[0]).replace(/\/?$/, "/");
+      const curTpl = state.templates[Number(document.getElementById("tplSelect").value)];
+      const isOneClickTpl = curTpl && /INVITE|REVISION|REMINDER/.test(curTpl.templateKey);
+      const vars = {
+        AUTHOR_NAME: "Dr. Sample Author",
+        BOOK_TITLE: bk.title,
+        BOOK_CODE: bk.bookCode,
+        SUBMISSION_ID: "SUB-01",
+        CHAPTER_TITLE: "Sample Chapter Title for Live Preview",
+        EDITOR_COMMENTS: "1. Clarify the theoretical framing.\n2. Keep within the 6,000-word limit.",
+        DEADLINE: bk.manuscriptDeadline || "28/02/2027",
+        ACTION_URL: isOneClickTpl ? (baseUrl + "?authorToken=SAMPLE_ONE_CLICK_LINK") : baseUrl,
+        PORTAL_URL: baseUrl
+      };
+      const subj = interpolateJs(document.getElementById("tplSubject").value, vars);
+      const body = interpolateJs(document.getElementById("tplBody").value, vars);
+
+      document.getElementById("tplLivePreview").innerHTML = [
+        '<div class="email-preview-head">',
+        '  <div><strong>From:</strong> ' + esc(bk.senderName || "Editorial Team") + '</div>',
+        '  <div><strong>Subject:</strong> ' + esc(subj) + '</div>',
+        '</div>',
+        '<div class="email-preview-body">' + esc(body) + '</div>'
+      ].join("");
+
+      // Helpful tip if a one-click link template still asks the author to "sign in"
+      const hintEl = document.getElementById("tplWordingHint");
+      if (isOneClickTpl && /please\s+sign\s+in|sign\s+in\s+to\s+(upload|read)/i.test(document.getElementById("tplBody").value)) {
+        hintEl.innerHTML = '<div class="callout" style="margin-bottom:0.75rem;font-size:0.82rem;"><strong>Tip:</strong> <code>{{ACTION_URL}}</code> is already a <strong>zero-login One-Click Link</strong>. Consider updating "sign in" wording to "open your one-click link below (no sign-in required)" so authors are not confused.</div>';
+      } else {
+        hintEl.innerHTML = "";
+      }
+    };
+
+    const populate = function (idx) {
+      const t = state.templates[idx];
+      if (!t) return;
+      state.selectedTplKey = t.templateKey;
+      state.selectedTplBook = t.bookCode;
+      document.getElementById("tplBookCode").value = t.bookCode;
+      document.getElementById("tplSubject").value = t.subjectTemplate;
+      document.getElementById("tplBody").value = t.bodyTemplate;
+      updateLivePreview();
+    };
+
+    const sel = document.getElementById("tplSelect");
+    sel.onchange = function () { populate(Number(sel.value)); };
+    document.getElementById("tplSubject").oninput = updateLivePreview;
+    document.getElementById("tplBody").oninput = updateLivePreview;
+
+    Array.from(container.querySelectorAll("[data-insert-ph]")).forEach(function (chip) {
+      chip.onclick = function () {
+        const ph = chip.getAttribute("data-insert-ph");
+        const ta = document.getElementById("tplBody");
+        const start = ta.selectionStart || ta.value.length;
+        const end = ta.selectionEnd || ta.value.length;
+        ta.value = ta.value.slice(0, start) + ph + ta.value.slice(end);
+        ta.focus();
+        ta.setSelectionRange(start + ph.length, start + ph.length);
+        updateLivePreview();
+      };
+    });
+
+    if (state.templates.length) populate(selectedIdx);
+
+    document.getElementById("saveTplBtn").onclick = function (e) {
+      const base = state.templates[Number(sel.value)];
+      if (!base) return;
+      const targetBook = document.getElementById("tplBookCode").value.trim().toUpperCase() || "DEFAULT";
+      state.selectedTplKey = base.templateKey;
+      state.selectedTplBook = targetBook;
+      withBtnBusy(e.currentTarget, "Saving template...", async function () {
+        try {
+          const res = await window.LEVMS_API.call("saveEmailTemplate", {
+            templateKey: base.templateKey,
+            bookCode: targetBook,
+            subjectTemplate: document.getElementById("tplSubject").value,
+            bodyTemplate: document.getElementById("tplBody").value
+          });
+          await loadTabContent("templates");
+          renderAll();
+          toast(res.message);
+        } catch (err) { toast(err.message); }
+      });
+    };
+
+    document.getElementById("sendTestTplBtn").onclick = function (e) {
+      const base = state.templates[Number(sel.value)];
+      withBtnBusy(e.currentTarget, "Sending test...", async function () {
+        try {
+          const res = await window.LEVMS_API.call("sendTestEmailTemplate", {
+            templateKey: base ? base.templateKey : "PREVIEW",
+            bookCode: state.selectedBookCode,
+            subjectTemplate: document.getElementById("tplSubject").value,
+            bodyTemplate: document.getElementById("tplBody").value
+          });
+          toast(res.message, 6500);
+        } catch (err) { toast(err.message, 6500); }
+      });
+    };
+  }
+
+  // ---- 7. SYSTEM DIAGNOSTICS & LIVE AUDIT LOG VIEW ----
+  function renderSystemAndActivityView(container) {
+    const h = state.systemHealth || {};
+    const quota = Number(h.remainingEmailQuota || 0);
+    const quotaPct = Math.max(0, Math.min(100, quota)); // Standard personal Gmail quota is 100/day
+    const dupCount = Number(h.duplicateAbstractCount || 0);
+
+    const qLog = (state.auditSearch || "").toLowerCase().trim();
+    const filteredLog = (state.auditLog || []).filter(function (e) {
+      if (!qLog) return true;
+      return [e.timestamp, e.actorEmail, e.action, e.targetId, e.bookCode, e.summary].join(" ").toLowerCase().indexOf(qLog) !== -1;
+    });
+
+    const logRows = !state.loadedTabs.system
+      ? '<tr><td colspan="5" class="muted"><span class="inline-spinner"></span> Loading live audit log...</td></tr>'
+      : (filteredLog.length === 0
+          ? '<tr><td colspan="5" class="muted">No audit log entries match the current filter.</td></tr>'
+          : filteredLog.map(function (e) {
+              return [
+                '<tr>',
+                '  <td class="mono muted" style="white-space:nowrap;">' + esc(formatShortDateTime(e.timestamp)) + '</td>',
+                '  <td><span class="badge badge-blue">' + esc(e.action) + '</span></td>',
+                '  <td class="mono">' + esc(e.targetId || "—") + (e.bookCode ? '<br><span class="muted">' + esc(e.bookCode) + '</span>' : '') + '</td>',
+                '  <td class="muted">' + esc(e.actorEmail) + '</td>',
+                '  <td>' + esc(e.summary || "—") + '</td>',
+                '</tr>'
+              ].join("");
+            }).join(""));
+
+    container.innerHTML = [
+      '<div class="panel">',
+      '  <div class="panel-header"><h2 class="panel-title">Live System Connection &amp; Database Hygiene</h2><span class="badge badge-inverted">' + esc(h.version || "v2.5") + '</span></div>',
+      '  <div class="panel-body">',
+      '    <div class="form-grid">',
+      '      <div class="subcard" style="margin-bottom:0;">',
+      '        <strong>Active Master Database (Google Sheet)</strong>',
+      '        <div class="mt-1"><strong>Name:</strong> ' + esc(h.spreadsheetName || "Connected Master Sheet") + '</div>',
+      '        <div class="mono muted" style="word-break:break-all;margin-top:0.2rem;">ID: ' + esc(h.spreadsheetId || "—") + '</div>',
+      '        <div class="muted" style="margin-top:0.2rem;">Timezone: ' + esc(h.scriptTimezone || "—") + '</div>',
+      '        <div class="flex-row mt-1">',
+      h.spreadsheetUrl ? '          <a class="btn btn-primary btn-sm" href="' + esc(h.spreadsheetUrl) + '" target="_blank" rel="noopener">Open Active Google Sheet &nearr;</a>' : '',
+      h.driveFolderUrl ? '          <a class="btn btn-sm" href="' + esc(h.driveFolderUrl) + '" target="_blank" rel="noopener">Open Drive Storage &nearr;</a>' : '',
+      '        </div>',
+      '      </div>',
+      '      <div class="subcard" style="margin-bottom:0;">',
+      '        <strong>Daily Gmail Quota &amp; Maintenance</strong>',
+      '        <div class="mt-1"><strong>' + esc(quota) + '</strong> automated emails remaining today</div>',
+      '        <div class="quota-bar-track"><div class="quota-bar-fill" style="width:' + quotaPct + '%;"></div></div>',
+      '        <div class="mt-1"><strong>Untouched Duplicate Abstracts:</strong> ' + (dupCount > 0 ? '<span class="badge badge-amber">' + dupCount + ' found</span>' : '<span class="badge badge-green">0 duplicates</span>') + '</div>',
+      '        <div class="flex-row mt-1">',
+      '          <button type="button" class="btn btn-sm' + (dupCount > 0 ? ' btn-primary' : '') + '" id="sysDupScanBtn">Scan &amp; Clean Duplicate Abstracts</button>',
+      '          <button type="button" class="btn btn-sm" id="sysRefreshBtn">Refresh Diagnostics</button>',
+      '        </div>',
+      '      </div>',
+      '    </div>',
+      '  </div>',
+      '</div>',
+      '<div class="panel">',
+      '  <div class="panel-header"><h2 class="panel-title">Live Editorial Activity Log (AuditLog)</h2><span class="badge">' + filteredLog.length + ' entries</span></div>',
+      '  <div class="panel-body">',
+      '    <div class="filter-bar">',
+      '      <input type="search" id="auditSearchInput" placeholder="Filter by action, SUB-ID, email, or summary..." value="' + esc(state.auditSearch || "") + '">',
+      '      <span class="muted">Newest actions from your active Google Sheet appear at the top.</span>',
+      '    </div>',
+      '    <div class="table-wrap" style="max-height:520px;overflow-y:auto;">',
+      '      <table class="data-table"><thead><tr><th>Timestamp</th><th>Action</th><th>Target / Vol</th><th>Actor</th><th>Summary</th></tr></thead><tbody>' + logRows + '</tbody></table>',
+      '    </div>',
+      '  </div>',
+      '</div>'
+    ].join("\n");
+
+    document.getElementById("sysDupScanBtn").onclick = openDuplicateCleanupModal;
+    document.getElementById("sysRefreshBtn").onclick = function (e) {
+      withBtnBusy(e.currentTarget, "Refreshing...", async function () {
+        await loadTabContent("system");
+        renderAll();
+        toast("Diagnostics & audit log refreshed.");
+      });
+    };
+    document.getElementById("auditSearchInput").oninput = function (e) {
+      state.auditSearch = e.target.value;
+      renderSystemAndActivityView(container);
+      const inp = document.getElementById("auditSearchInput");
+      if (inp) { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); }
+    };
+  }
+
+  // ---- 8. ONE-CLICK TOKENIZED REVIEWER PORTAL (?reviewToken=...) ----
   async function loadOneClickReviewerWorkspace() {
     document.getElementById("subBar").classList.add("hidden");
     const main = document.getElementById("mainWorkspace");
+    main.innerHTML = '<div class="panel"><div class="panel-body"><span class="inline-spinner"></span> Loading peer review workspace...</div></div>';
     try {
       const res = await window.LEVMS_API.call("getReviewerPortalByToken", { reviewToken: state.reviewToken });
       const a = res.assignment;
@@ -1802,7 +3073,7 @@
       const filesBoxHtml = sharedFiles.length > 0
         ? '<div class="subcard"><strong>Released Review Files (Anonymized)</strong><div class="file-list-grid mt-1">' +
           sharedFiles.map(function (f) {
-            return '<div class="file-card"><div><strong>' + esc(f.categoryLabel) + '</strong><br><span class="mono muted">' + esc(f.fileName) + '</span></div>' +
+            return '<div class="file-card"><div><strong>' + esc(f.categoryLabel) + '</strong>' + renderWordCountBadge(f.wordCount) + '<br><span class="mono muted">' + esc(f.fileName) + '</span></div>' +
               '<button type="button" class="btn btn-primary btn-sm" data-rev-dl="' + esc(f.fileId) + '">Download</button></div>';
           }).join("") + '</div></div>'
         : (a.hasManuscriptFile
@@ -1811,7 +3082,7 @@
 
       const customCriteriaHtml = (a.reviewFormSchema || []).map(function (field) {
         const prev = (a.existingResponses && a.existingResponses[field.id]) || "";
-        return '<div class="field"><label>' + esc(field.label) + '</label><textarea data-crit-id="' + esc(field.id) + '" required>' + esc(prev) + '</textarea></div>';
+        return '<div class="field"><label>' + esc(field.label) + (field.required !== false ? ' *' : '') + '</label><textarea data-crit-id="' + esc(field.id) + '"' + (field.required !== false ? ' required' : '') + '>' + esc(prev) + '</textarea></div>';
       }).join("");
 
       main.innerHTML = [
@@ -1820,7 +3091,7 @@
         '  <div class="panel-body">',
         '    <div class="mb-1"><strong>Edited Volume:</strong> ' + esc(a.bookTitle) + ' (' + esc(a.bookCode) + ') &middot; <strong>Manuscript ID:</strong> ' + esc(a.submissionId) + ' (Round ' + esc(a.round) + ')</div>',
         '    <div class="mb-1"><strong>Chapter Title:</strong> ' + esc(a.chapterTitle) + ' &middot; <strong>Due Date:</strong> ' + esc(a.dueDate || "As agreed") + '</div>',
-        '    <div class="subcard"><strong>Chapter Abstract</strong><p style="white-space:pre-wrap;margin-bottom:0;">' + esc(a.abstractText) + '</p></div>',
+        '    <div class="abstract-reader" style="max-height:320px;">' + renderStructuredAbstractHtml(a.abstractText) + '</div>',
         filesBoxHtml,
         '    <div class="flex-row mb-1">',
         '      <button class="btn" id="revAcceptBtn">Accept Review Invitation</button>',
@@ -1842,65 +3113,66 @@
         '          <option value="REJECT"' + (a.existingRecommendation === "REJECT" ? " selected" : "") + '>Do Not Accept for Volume</option>',
         '        </select>',
         '      </div>',
-        '      <button type="submit" class="btn btn-primary">Submit Completed Peer Review</button>',
+        '      <button type="submit" class="btn btn-primary" id="revSubmitBtn">Submit Completed Peer Review</button>',
         '    </form>',
         '  </div>',
         '</div>'
       ].join("\n");
 
-      document.getElementById("revAcceptBtn").onclick = async function () {
-        const r = await window.LEVMS_API.call("respondReviewerInvite", { reviewToken: state.reviewToken, response: "ACCEPTED_INVITE" });
-        document.getElementById("revStatusBadge").innerHTML = statusBadge(r.status);
-        toast("Thank you for accepting this review invitation.");
+      document.getElementById("revAcceptBtn").onclick = function (e) {
+        withBtnBusy(e.currentTarget, "Accepting...", async function () {
+          const r = await window.LEVMS_API.call("respondReviewerInvite", { reviewToken: state.reviewToken, response: "ACCEPTED_INVITE" });
+          document.getElementById("revStatusBadge").innerHTML = statusBadge(r.status);
+          toast("Thank you for accepting this review invitation.");
+        });
       };
-      document.getElementById("revDeclineBtn").onclick = async function () {
-        const r = await window.LEVMS_API.call("respondReviewerInvite", { reviewToken: state.reviewToken, response: "DECLINED_INVITE" });
-        document.getElementById("revStatusBadge").innerHTML = statusBadge(r.status);
-        toast("Invitation marked as declined. Thank you for letting the editors know.");
+      document.getElementById("revDeclineBtn").onclick = function (e) {
+        withBtnBusy(e.currentTarget, "Updating...", async function () {
+          const r = await window.LEVMS_API.call("respondReviewerInvite", { reviewToken: state.reviewToken, response: "DECLINED_INVITE" });
+          document.getElementById("revStatusBadge").innerHTML = statusBadge(r.status);
+          toast("Invitation marked as declined. Thank you for letting the editors know.");
+        });
       };
       Array.from(main.querySelectorAll("[data-rev-dl]")).forEach(function (btn) {
-        btn.onclick = async function () {
-          btn.disabled = true;
-          try {
-            const dl = await window.LEVMS_API.call("downloadManuscriptProxy", {
-              reviewToken: state.reviewToken,
-              fileId: btn.getAttribute("data-rev-dl")
-            });
-            window.LEVMS_DOCX.triggerBase64Download(dl.fileBase64, dl.fileName, dl.mimeType);
-          } catch (err) {
-            toast(err.message);
-          } finally {
-            btn.disabled = false;
-          }
+        btn.onclick = function () {
+          withBtnBusy(btn, "Downloading...", async function () {
+            try {
+              const dl = await window.LEVMS_API.call("downloadManuscriptProxy", {
+                reviewToken: state.reviewToken,
+                fileId: btn.getAttribute("data-rev-dl")
+              });
+              window.LEVMS_DOCX.triggerBase64Download(dl.fileBase64, dl.fileName, dl.mimeType);
+            } catch (err) { toast(err.message); }
+          });
         };
       });
 
-      document.getElementById("peerReviewSubmitForm").onsubmit = async function (e) {
+      document.getElementById("peerReviewSubmitForm").onsubmit = function (e) {
         e.preventDefault();
         const responses = {};
         Array.from(main.querySelectorAll("[data-crit-id]")).forEach(function (el) {
           responses[el.getAttribute("data-crit-id")] = el.value;
         });
-        try {
-          const submitRes = await window.LEVMS_API.call("submitPeerReview", {
-            reviewToken: state.reviewToken,
-            recommendation: document.getElementById("revOverallRec").value,
-            formResponses: responses,
-            commentsToAuthor: document.getElementById("revCommentsAuthor").value,
-            confidentialComments: document.getElementById("revConfidential").value
-          });
-          document.getElementById("revStatusBadge").innerHTML = statusBadge("COMPLETED");
-          toast(submitRes.message, 7000);
-        } catch (err) {
-          toast(err.message, 6000);
-        }
+        withBtnBusy(document.getElementById("revSubmitBtn"), "Submitting review...", async function () {
+          try {
+            const submitRes = await window.LEVMS_API.call("submitPeerReview", {
+              reviewToken: state.reviewToken,
+              recommendation: document.getElementById("revOverallRec").value,
+              formResponses: responses,
+              commentsToAuthor: document.getElementById("revCommentsAuthor").value,
+              confidentialComments: document.getElementById("revConfidential").value
+            });
+            document.getElementById("revStatusBadge").innerHTML = statusBadge("COMPLETED");
+            toast(submitRes.message, 7000);
+          } catch (err) { toast(err.message, 6000); }
+        });
       };
     } catch (err) {
       main.innerHTML = '<div class="panel"><div class="panel-header"><h2 class="panel-title">Reviewer Link Error</h2></div><div class="panel-body"><p>' + esc(err.message) + '</p></div></div>';
     }
   }
 
-  // ---- 8. ONE-CLICK TOKENIZED AUTHOR SUBMISSION WORKSPACE (?authorToken=...) ----
+  // ---- 9. ONE-CLICK TOKENIZED AUTHOR SUBMISSION WORKSPACE (?authorToken=...) ----
   async function loadOneClickAuthorWorkspace() {
     document.getElementById("subBar").classList.add("hidden");
     const cleanPortalPath = window.location.origin + window.location.pathname;
@@ -1916,6 +3188,7 @@
       state.authorWorkspaceData = m;
 
       const activeFiles = m.activeFiles || [];
+      const reviewSchema = m.reviewFormSchema || [];
       const hasAnonAlready = activeFiles.some(function (f) {
         return f.category === "ANONYMOUS_MANUSCRIPT" && Number(f.round) === Number(m.currentRound);
       });
@@ -1925,11 +3198,11 @@
         : '<div class="subcard"><strong>Uploaded Files on Record (Round ' + esc(m.currentRound) + ')</strong><div class="file-list-grid mt-1">' +
           activeFiles.map(function (f) {
             const visBadge = f.confidential
-              ? '<span class="badge badge-lock">Confidential — Editors Only</span>'
+              ? '<span class="badge badge-lock">Confidential &mdash; Editors Only</span>'
               : '<span class="badge badge-blue">Double-Blind Scrubbed (' + esc(f.versionLabel) + ')</span>';
             return [
               '<div class="file-card">',
-              '  <div><strong>' + esc(f.categoryLabel) + '</strong><br>' + visBadge + ' <span class="mono muted">' + esc(f.fileName) + '</span></div>',
+              '  <div><strong>' + esc(f.categoryLabel) + '</strong><br>' + visBadge + renderWordCountBadge(f.wordCount) + '<br><span class="mono muted">' + esc(f.fileName) + '</span></div>',
               '  <button type="button" class="btn btn-sm" data-auth-dl="' + esc(f.fileId) + '">Download</button>',
               '</div>'
             ].join("");
@@ -1950,8 +3223,9 @@
       const reviewsHtml = (m.reviews && m.reviews.length > 0)
         ? '<div class="subcard"><strong>Anonymized Peer Reviewer Reports</strong>' +
           m.reviews.map(function (r) {
-            return '<div class="mt-1" style="border-top:1px solid #e2e8f0;padding-top:0.55rem;"><strong>' + esc(r.reviewerName) + ' (Round ' + esc(r.round) + ')</strong> ' + statusBadge(r.recommendation) +
-              '<p style="white-space:pre-wrap;margin:0.35rem 0 0 0;">' + esc(r.commentsToAuthor || "—") + '</p></div>';
+            return '<div class="mt-1" style="border-top:1px solid #e2e8f0;padding-top:0.6rem;"><strong>' + esc(r.reviewerName) + ' (Round ' + esc(r.round) + ')</strong> ' + statusBadge(r.recommendation) +
+              renderRubricResponsesHtml(r.formResponses, reviewSchema) +
+              '<div class="mt-1"><strong>Summary Comments:</strong><p style="white-space:pre-wrap;margin:0.3rem 0 0 0;">' + esc(r.commentsToAuthor || "—") + '</p></div></div>';
           }).join("") + '</div>'
         : '';
 
@@ -1963,11 +3237,11 @@
         '  </div>',
         '  <div class="panel-body">',
         '    <div class="callout">',
-        '      <strong>Welcome, ' + esc(m.correspondingName) + '!</strong> Upload your chapter submission files directly below — no password or sign-in is required. ',
-        '      To monitor peer-review status later, you can either revisit this link or sign in at <a href="' + esc(cleanPortalPath) + '">' + esc(cleanPortalPath) + '</a> using <strong>' + esc(m.correspondingEmail) + '</strong>.',
+        '      <strong>Welcome, ' + esc(m.correspondingName) + '!</strong> Upload your chapter submission files directly below &mdash; no password or sign-in is required. ',
+        '      To monitor peer-review status later, you can revisit this link anytime or sign in at <a href="' + esc(cleanPortalPath) + '">' + esc(cleanPortalPath) + '</a> using <strong>' + esc(m.correspondingEmail) + '</strong>.',
         '    </div>',
         '    <div class="mb-1"><strong>Edited Volume:</strong> ' + esc(m.bookTitle) + ' (<code>' + esc(m.bookCode) + '</code>) &middot; <strong>Chapter ID:</strong> <span class="mono"><strong>' + esc(m.submissionId) + '</strong></span> (Round ' + esc(m.currentRound) + ')</div>',
-        '    <div class="mb-1"><strong>Chapter Title:</strong> ' + esc(m.chapterTitle) + ' &middot; <strong>Status:</strong> ' + statusBadge(m.status) + (m.deadlineDate ? ' &middot; <strong>Due Date:</strong> ' + esc(m.deadlineDate) : '') + '</div>',
+        '    <div class="mb-1"><strong>Chapter Title:</strong> ' + esc(m.chapterTitle) + ' &middot; <strong>Status:</strong> ' + statusBadge(m.status) + (m.deadlineDate ? ' &middot; <strong>Due Date:</strong> ' + esc(formatDateDisplay(m.deadlineDate)) : '') + '</div>',
         framingNotesHtml,
         decisionLettersHtml,
         reviewsHtml,
@@ -1978,33 +3252,36 @@
         '      <div class="upload-grid">',
         '        <div class="upload-slot">',
         '          <label><strong>1. Anonymous Manuscript (.docx) ' + (hasAnonAlready ? '(Replace)' : '*') + '</strong></label>',
-        '          <div class="muted mb-1">Sent directly to reviewers — ensure no author names appear in the text.</div>',
+        '          <div class="muted mb-1">Sent directly to reviewers &mdash; ensure no author names appear in the text.</div>',
         '          <input type="file" id="tokUpAnonDocx" accept=".docx">',
+        '          <div id="tokUpWordCount" class="mt-1"></div>',
         '        </div>',
         '        <div class="upload-slot confidential">',
         '          <label><strong>2. Title Page &amp; Author Details (.docx / .pdf)</strong></label>',
-        '          <div class="muted mb-1">Locked to Volume Editors only — never released to peer reviewers.</div>',
+        '          <div class="muted mb-1">Locked to Volume Editors only &mdash; never released to peer reviewers.</div>',
         '          <input type="file" id="tokUpTitlePage" accept=".docx,.pdf">',
         '        </div>',
         '        <div class="upload-slot">',
         '          <label><strong>3. Figures, Tables &amp; Appendices (Optional)</strong></label>',
-        '          <div class="muted mb-1">Optional supplementary files (.docx, .pdf, .xlsx, .png, .zip) — ensure anonymized.</div>',
+        '          <div class="muted mb-1">Optional supplementary files (.docx, .pdf, .xlsx, .png, .zip) &mdash; ensure anonymized.</div>',
         '          <input type="file" id="tokUpFigures" accept=".docx,.pdf,.xlsx,.csv,.png,.jpg,.zip">',
         '        </div>',
         '        <div class="upload-slot">',
         '          <label><strong>4. Anonymized Response to Reviewers (Round 2+)</strong></label>',
-        '          <div class="muted mb-1">For revised submissions (.docx / .pdf) — shared with reviewers.</div>',
+        '          <div class="muted mb-1">For revised submissions (.docx / .pdf) &mdash; shared with reviewers.</div>',
         '          <input type="file" id="tokUpResponse" accept=".docx,.pdf">',
         '        </div>',
         '      </div>',
-        '      <div class="field"><label><input type="checkbox" id="tokDeclBlind" checked> I confirm that the Anonymous Manuscript, Figures, and Response Letter contain no identifying author names or metadata in the document body.</label></div>',
-        '      <div class="field"><label><input type="checkbox" id="tokDeclEthics" checked> I confirm institutional ethics approval, conflict-of-interest disclosures, and third-party copyright permissions where applicable.</label></div>',
-        '      <div class="field"><label>Generative AI Tools Disclosure (Optional — or enter "None")</label><input type="text" id="tokDeclAi" value="' + esc((m.declarations && m.declarations.aiDisclosure) || "") + '" placeholder="None used, or specify AI language-editing/research tool usage..."></div>',
+        '      <div class="field"><label style="display:flex;gap:0.45rem;align-items:center;"><input type="checkbox" id="tokDeclBlind" checked style="width:auto;"> I confirm that the Anonymous Manuscript, Figures, and Response Letter contain no identifying author names or metadata.</label></div>',
+        '      <div class="field"><label style="display:flex;gap:0.45rem;align-items:center;"><input type="checkbox" id="tokDeclEthics" checked style="width:auto;"> I confirm institutional ethics approval, conflict-of-interest disclosures, and third-party copyright permissions where applicable.</label></div>',
+        '      <div class="field"><label>Generative AI Tools Disclosure (Optional &mdash; or enter "None")</label><input type="text" id="tokDeclAi" value="' + esc((m.declarations && m.declarations.aiDisclosure) || "") + '" placeholder="None used, or specify AI language-editing/research tool usage..."></div>',
         '      <button type="button" class="btn btn-primary" id="tokUploadPackageBtn">Scrub &amp; Submit Chapter Package</button>',
         '    </div>',
         '  </div>',
         '</div>'
       ].join("\n");
+
+      wireLiveWordCountPreview("tokUpAnonDocx", "tokUpWordCount");
 
       Array.from(main.querySelectorAll("[data-auth-dl]")).forEach(function (btn) {
         btn.onclick = function () {
@@ -2016,9 +3293,7 @@
               });
               window.LEVMS_DOCX.triggerBase64Download(dl.fileBase64, dl.fileName, dl.mimeType);
               toast("Downloaded " + dl.fileName);
-            } catch (err) {
-              toast(err.message);
-            }
+            } catch (err) { toast(err.message); }
           });
         };
       });
@@ -2036,10 +3311,7 @@
           const el = document.getElementById(s.id);
           if (el && el.files && el.files[0]) picked.push({ file: el.files[0], category: s.category });
         });
-        if (picked.length === 0) {
-          toast("Please select at least one file to upload.");
-          return;
-        }
+        if (picked.length === 0) { toast("Please select at least one file to upload."); return; }
         if (!hasAnonAlready && !picked.some(function (p) { return p.category === "ANONYMOUS_MANUSCRIPT"; })) {
           toast("Please include your Anonymous Manuscript (.docx) in your initial upload for this round.");
           return;

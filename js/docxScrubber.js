@@ -1,8 +1,65 @@
 /**
- * LEVMS v2.3 — Client-Side Double-Blind .docx Metadata Scrubber
- * Strips author/company/lastModifiedBy from docProps/*.xml and anonymizes w:author in word/*.xml
+ * LEVMS v2.5 — Client-Side Double-Blind .docx Metadata Scrubber & Word Counter
+ * Strips author/company/lastModifiedBy from docProps/*.xml, removes thumbnails,
+ * anonymizes w:author & w15:author in word/*.xml (including people.xml and headers/footers),
+ * and computes accurate word counts (body + tables + footnotes + endnotes) before upload.
  */
 window.LEVMS_DOCX = (function () {
+  function extractWordsFromWordXml(xml) {
+    if (!xml) return 0;
+    // Extract text runs paragraph-by-paragraph so words across <w:p> never merge
+    const paraMatches = xml.match(/<w:p\b[\s\S]*?<\/w:p>/gi) || [];
+    let total = 0;
+    for (let i = 0; i < paraMatches.length; i++) {
+      const textRuns = paraMatches[i].match(/<w:t\b[^>]*>([\s\S]*?)<\/w:t>/gi);
+      if (!textRuns) continue;
+      let line = "";
+      for (let j = 0; j < textRuns.length; j++) {
+        line += textRuns[j].replace(/<[^>]+>/g, "");
+      }
+      line = line
+        .replace(/&amp;/g, "&")
+        .replace(/&lt;/g, "<")
+        .replace(/&gt;/g, ">")
+        .replace(/&quot;/g, '"')
+        .replace(/&apos;/g, "'")
+        .replace(/\s+/g, " ")
+        .trim();
+      if (line) {
+        total += line.split(" ").filter(Boolean).length;
+      }
+    }
+    return total;
+  }
+
+  async function computeWordCountFromZip(zip) {
+    let words = 0;
+    const targets = ["word/document.xml", "word/footnotes.xml", "word/endnotes.xml"];
+    for (let i = 0; i < targets.length; i++) {
+      const f = zip.file(targets[i]);
+      if (f) {
+        const xml = await f.async("string");
+        words += extractWordsFromWordXml(xml);
+      }
+    }
+    return words;
+  }
+
+  async function inspectDocxWordCount(file) {
+    if (!file || !file.name.toLowerCase().endsWith(".docx") || typeof window.JSZip === "undefined") {
+      return null;
+    }
+    const arrayBuf = await file.arrayBuffer();
+    const zip = await window.JSZip.loadAsync(arrayBuf);
+    const wordCount = await computeWordCountFromZip(zip);
+    const softMax = Number((window.LEVMS_CONFIG && window.LEVMS_CONFIG.WORD_LIMIT_SOFT_MAX) || 6000);
+    return {
+      wordCount: wordCount,
+      softMax: softMax,
+      exceedsWordLimit: wordCount > softMax
+    };
+  }
+
   async function scrubAndEncodeDocx(file) {
     if (!file || !file.name.toLowerCase().endsWith(".docx")) {
       throw new Error("Please select a valid Microsoft Word (.docx) file.");
@@ -16,11 +73,17 @@ window.LEVMS_DOCX = (function () {
 
     const arrayBuf = await file.arrayBuffer();
     const zip = await window.JSZip.loadAsync(arrayBuf);
+    const wordCount = await computeWordCountFromZip(zip);
+    const softMax = Number((window.LEVMS_CONFIG && window.LEVMS_CONFIG.WORD_LIMIT_SOFT_MAX) || 6000);
+
     const report = {
       corePropsScrubbed: false,
       appPropsScrubbed: false,
+      peopleScrubbed: false,
       commentsAnonymized: false,
-      revisionsAnonymized: false
+      revisionsAnonymized: false,
+      wordCount: wordCount,
+      exceedsWordLimit: wordCount > softMax
     };
 
     // 1. Scrub docProps/core.xml
@@ -30,7 +93,8 @@ window.LEVMS_DOCX = (function () {
       xml = xml
         .replace(/<dc:creator>[\s\S]*?<\/dc:creator>/gi, "<dc:creator>Anonymous Author</dc:creator>")
         .replace(/<cp:lastModifiedBy>[\s\S]*?<\/cp:lastModifiedBy>/gi, "<cp:lastModifiedBy>Anonymous Author</cp:lastModifiedBy>")
-        .replace(/<dc:description>[\s\S]*?<\/dc:description>/gi, "<dc:description></dc:description>");
+        .replace(/<dc:description>[\s\S]*?<\/dc:description>/gi, "<dc:description></dc:description>")
+        .replace(/<dc:subject>[\s\S]*?<\/dc:subject>/gi, "<dc:subject></dc:subject>");
       zip.file("docProps/core.xml", xml);
       report.corePropsScrubbed = true;
     }
@@ -46,25 +110,39 @@ window.LEVMS_DOCX = (function () {
       report.appPropsScrubbed = true;
     }
 
-    // 3. Remove docProps/custom.xml if present
+    // 3. Scrub docProps/custom.xml if present
     if (zip.file("docProps/custom.xml")) {
       let customXml = await zip.file("docProps/custom.xml").async("string");
       customXml = customXml.replace(/<vt:lpwstr>[\s\S]*?<\/vt:lpwstr>/gi, "<vt:lpwstr></vt:lpwstr>");
       zip.file("docProps/custom.xml", customXml);
     }
 
-    // 4. Anonymize w:author and w:initials in comments & tracked changes
-    const wordXmlTargets = ["word/document.xml", "word/comments.xml", "word/footnotes.xml", "word/endnotes.xml"];
-    for (let i = 0; i < wordXmlTargets.length; i++) {
-      const target = zip.file(wordXmlTargets[i]);
+    // 4. Scrub word/people.xml (Microsoft Word author identity directory)
+    const peopleFile = zip.file("word/people.xml");
+    if (peopleFile) {
+      let pXml = await peopleFile.async("string");
+      pXml = pXml
+        .replace(/w15:author="[^"]*"/gi, 'w15:author="Anonymous"')
+        .replace(/w15:userId="[^"]*"/gi, 'w15:userId="anonymous"');
+      zip.file("word/people.xml", pXml);
+      report.peopleScrubbed = true;
+    }
+
+    // 5. Anonymize w:author and w:initials in document, comments, notes, headers, footers
+    const allWordXmlPaths = Object.keys(zip.files).filter(function (p) {
+      return /^word\/(document|comments|commentsExtended|footnotes|endnotes|header\d*|footer\d*)\.xml$/i.test(p);
+    });
+    for (let i = 0; i < allWordXmlPaths.length; i++) {
+      const path = allWordXmlPaths[i];
+      const target = zip.file(path);
       if (target) {
         let xml = await target.async("string");
-        if (/w:author="/i.test(xml)) {
+        if (/w:author="/i.test(xml) || /w:initials="/i.test(xml)) {
           xml = xml
             .replace(/w:author="[^"]*"/gi, 'w:author="Anonymous"')
             .replace(/w:initials="[^"]*"/gi, 'w:initials="AA"');
-          zip.file(wordXmlTargets[i], xml);
-          if (wordXmlTargets[i] === "word/comments.xml") report.commentsAnonymized = true;
+          zip.file(path, xml);
+          if (/comments/i.test(path)) report.commentsAnonymized = true;
           else report.revisionsAnonymized = true;
         }
       }
@@ -97,7 +175,6 @@ window.LEVMS_DOCX = (function () {
       URL.revokeObjectURL(url);
     }, 500);
   }
-
 
   function arrayBufferToBase64(buffer) {
     let binary = "";
@@ -139,6 +216,7 @@ window.LEVMS_DOCX = (function () {
   }
 
   return {
+    inspectDocxWordCount: inspectDocxWordCount,
     scrubAndEncodeDocx: scrubAndEncodeDocx,
     prepareCategorizedFile: prepareCategorizedFile,
     triggerBase64Download: triggerBase64Download
