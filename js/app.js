@@ -52,6 +52,10 @@
     selectedTplKey: "",
     selectedTplBook: "",
     editingBookCode: "",
+    triageLayout: localStorage.getItem("levms_v25_triage_layout") || "split", // "split" | "stacked" | "tabs"
+    triageFocusTab: "read", // "read" | "decide"
+    triageSplitPct: Math.max(32, Math.min(70, Number(localStorage.getItem("levms_v25_triage_split")) || 54)),
+    triageFontSize: localStorage.getItem("levms_v25_triage_font") || "md", // "sm" | "md" | "lg"
     isSyncing: false,
     syncSeq: 0,
     systemHealth: initialUser ? (cachedSnap.systemHealth || null) : null,
@@ -250,17 +254,21 @@
     });
   }
 
-  function renderCcControlsHtml(prefix, allowCoAuthors, hasCoAuthorEmails) {
-    return [
-      '<div class="field" style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;padding:0.6rem 0.75rem;margin-bottom:0.75rem;">',
-      '  <label style="margin-bottom:0.3rem;"><strong>CC / Copy Additional Recipients (Optional)</strong></label>',
+  function renderCcControlsHtml(prefix, allowCoAuthors, hasCoAuthorEmails, compact) {
+    const inner = [
       '  <input type="text" id="' + prefix + 'CcEmails" placeholder="colleague1@uni.edu, coeditor@uni.edu (comma or semicolon separated)">',
       '  <div class="flex-row" style="margin-top:0.45rem;gap:1rem;font-size:0.81rem;">',
       allowCoAuthors
-        ? '    <label style="display:inline-flex;align-items:center;gap:0.35rem;cursor:pointer;margin:0;"><input type="checkbox" id="' + prefix + 'CcCoAuthors"' + (hasCoAuthorEmails ? ' checked' : '') + '> Auto-CC listed Co-Author email(s)</label>'
+        ? '    <label style="display:inline-flex;align-items:center;gap:0.35rem;cursor:pointer;margin:0;"><input type="checkbox" id="' + prefix + 'CcCoAuthors"' + (hasCoAuthorEmails ? ' checked' : '') + ' style="width:auto;"> Auto-CC listed Co-Author email(s)</label>'
         : '',
-      '    <label style="display:inline-flex;align-items:center;gap:0.35rem;cursor:pointer;margin:0;"><input type="checkbox" id="' + prefix + 'CcBookTeam"> Auto-CC Volume Editors (Lead &amp; Co-Editors)</label>',
-      '  </div>',
+      '    <label style="display:inline-flex;align-items:center;gap:0.35rem;cursor:pointer;margin:0;"><input type="checkbox" id="' + prefix + 'CcBookTeam" style="width:auto;"> Auto-CC Volume Editors (Lead &amp; Co-Editors)</label>',
+      '  </div>'
+    ].join("");
+    if (compact) return inner;
+    return [
+      '<div class="field" style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;padding:0.6rem 0.75rem;margin-bottom:0.75rem;">',
+      '  <label style="margin-bottom:0.3rem;"><strong>CC / Copy Additional Recipients (Optional)</strong></label>',
+      inner,
       '</div>'
     ].join("");
   }
@@ -288,12 +296,12 @@
   }
 
   /**
-   * Formats structured abstracts (Background:, Tension(s) Addressed:, Central Question(s):,
-   * Main Arguments:, Research Design:) into scannable labeled sections for fast editorial reading.
+   * Parses structured abstracts (Background:, Tension(s) Addressed:, Central Question(s):,
+   * Main Arguments:, Research Design:) into labeled sections with anchor IDs for jump navigation.
    */
-  function renderStructuredAbstractHtml(rawText) {
+  function parseStructuredAbstract(rawText) {
     const text = String(rawText || "").replace(/\r\n/g, "\n").trim();
-    if (!text) return '<div class="muted">No abstract text provided.</div>';
+    if (!text) return { sections: [], html: '<div class="muted">No abstract text provided.</div>', jumpBarHtml: "" };
 
     const headingRegex = /^(Background|Tension\(s\)\s*Addressed|Tensions?\s*Addressed|Central\s*Question\(s\)|Research\s*Question\(s\)|Main\s*Arguments?|Research\s*Design|Methodology|Significance|Contribution|References?)\s*:\s*$/gim;
     const matches = [];
@@ -303,29 +311,46 @@
     }
 
     if (matches.length === 0) {
-      return '<div class="abstract-section-body">' + esc(text) + '</div>';
+      return {
+        sections: [],
+        html: '<div class="abstract-section-body">' + esc(text) + '</div>',
+        jumpBarHtml: ""
+      };
     }
 
     const sections = [];
     if (matches[0].index > 0) {
       const lead = text.slice(0, matches[0].index).trim();
-      if (lead) sections.push({ label: "Summary", body: lead });
+      if (lead) sections.push({ id: "abs-sec-0", label: "Summary", body: lead });
     }
     for (let i = 0; i < matches.length; i++) {
       const start = matches[i].end;
       const end = (i + 1 < matches.length) ? matches[i + 1].index : text.length;
       const body = text.slice(start, end).trim();
-      if (body) sections.push({ label: matches[i].label, body: body });
+      if (body) sections.push({ id: "abs-sec-" + (sections.length + 1), label: matches[i].label, body: body });
     }
 
-    return sections.map(function (s) {
+    const html = sections.map(function (s) {
       return [
-        '<div class="abstract-section">',
+        '<div class="abstract-section" id="' + esc(s.id) + '">',
         '  <div class="abstract-section-label">' + esc(s.label) + '</div>',
         '  <div class="abstract-section-body">' + esc(s.body) + '</div>',
         '</div>'
       ].join("");
     }).join("");
+
+    const jumpBarHtml = sections.length > 1
+      ? '<div class="section-jump-bar"><span class="muted" style="font-size:0.75rem;margin-right:0.2rem;">Jump to:</span>' +
+        sections.map(function (s) {
+          return '<button type="button" class="section-jump-pill" data-jump-sec="' + esc(s.id) + '">' + esc(s.label) + '</button>';
+        }).join("") + '</div>'
+      : "";
+
+    return { sections: sections, html: html, jumpBarHtml: jumpBarHtml };
+  }
+
+  function renderStructuredAbstractHtml(rawText) {
+    return parseStructuredAbstract(rawText).html;
   }
 
   /**
@@ -398,20 +423,35 @@
 
   function openModal(titleHtml, bodyHtml, opts) {
     const options = opts || {};
+    const backdrop = document.getElementById("modalBackdrop");
     const box = document.getElementById("modalBox");
-    if (box) {
-      box.classList.toggle("modal-wide", Boolean(options.wide));
+    if (backdrop) {
+      backdrop.classList.toggle("is-fullscreen", Boolean(options.fullscreen));
     }
+    if (box) {
+      box.classList.toggle("modal-wide", Boolean(options.wide) && !options.fullscreen);
+      box.classList.toggle("modal-fullscreen", Boolean(options.fullscreen));
+    }
+    document.body.style.overflow = options.fullscreen ? "hidden" : "";
     document.getElementById("modalTitle").innerHTML = titleHtml;
     const actionsEl = document.getElementById("modalHeaderActions");
     if (actionsEl) actionsEl.innerHTML = options.headerActionsHtml || "";
     document.getElementById("modalBody").innerHTML = bodyHtml;
-    document.getElementById("modalBackdrop").style.display = "flex";
-    document.getElementById("modalBackdrop").scrollTop = 0;
+    backdrop.style.display = "flex";
+    backdrop.scrollTop = 0;
   }
 
   function closeModal() {
-    document.getElementById("modalBackdrop").style.display = "none";
+    const backdrop = document.getElementById("modalBackdrop");
+    const box = document.getElementById("modalBox");
+    if (backdrop) {
+      backdrop.style.display = "none";
+      backdrop.classList.remove("is-fullscreen");
+    }
+    if (box) {
+      box.classList.remove("modal-fullscreen");
+    }
+    document.body.style.overflow = "";
   }
 
   window.LEVMS_UI = { closeModal: closeModal };
@@ -1325,6 +1365,7 @@
     if (!a) return;
 
     const absWordCount = countWords(a.abstractText);
+    const parsedAbs = parseStructuredAbstract(a.abstractText);
     const customPairs = Object.keys(a.customFields || {}).map(function (k) {
       return '<span class="badge badge-blue">' + esc(k) + ': ' + esc(a.customFields[k]) + '</span>';
     }).join(" ");
@@ -1333,35 +1374,66 @@
     const hasNext = currentIndex < filteredList.length - 1;
     const navHtml = [
       '<button type="button" class="btn btn-sm" id="triagePrevBtn"' + (hasPrev ? '' : ' disabled') + '>&larr; Prev</button>',
-      '<span class="muted" style="font-size:0.78rem;">' + (currentIndex + 1) + ' / ' + filteredList.length + '</span>',
+      '<span class="muted" style="font-size:0.8rem;font-weight:600;">' + (currentIndex + 1) + ' / ' + filteredList.length + '</span>',
       '<button type="button" class="btn btn-sm" id="triageNextBtn"' + (hasNext ? '' : ' disabled') + '>Next &rarr;</button>'
     ].join("");
 
-    const leftColumnHtml = [
-      '<div>',
-      '  <div class="subcard">',
+    const layout = state.triageLayout || "split";
+    const focusTab = state.triageFocusTab || "read";
+    const fontSz = state.triageFontSize || "md";
+
+    const toolbarHtml = [
+      '<div class="triage-toolbar">',
+      '  <div class="flex-row" style="gap:0.65rem;">',
+      '    <span class="muted" style="font-size:0.78rem;font-weight:600;">View:</span>',
+      '    <div class="triage-segmented" id="triageLayoutGroup" role="group" aria-label="Workspace Layout">',
+      '      <button type="button" class="triage-seg-btn' + (layout === "split" ? " active" : "") + '" data-triage-layout="split" title="Side-by-side panes (drag center divider to resize)">Side-by-Side</button>',
+      '      <button type="button" class="triage-seg-btn' + (layout === "stacked" ? " active" : "") + '" data-triage-layout="stacked" title="Full-width abstract on top, full-width comments below">Stacked</button>',
+      '      <button type="button" class="triage-seg-btn' + (layout === "tabs" ? " active" : "") + '" data-triage-layout="tabs" title="Switch between full-width Abstract and full-width Decision">Focus Tabs</button>',
+      '    </div>',
+      '    <div class="triage-segmented' + (layout === "tabs" ? "" : " hidden") + '" id="triageFocusTabGroup" role="group" aria-label="Active Focus Pane">',
+      '      <button type="button" class="triage-seg-btn' + (focusTab === "read" ? " active" : "") + '" data-triage-tab="read">1. Read Abstract</button>',
+      '      <button type="button" class="triage-seg-btn' + (focusTab === "decide" ? " active" : "") + '" data-triage-tab="decide">2. Write Decision &amp; Comments</button>',
+      '    </div>',
+      '  </div>',
+      '  <div class="flex-row" style="gap:0.65rem;">',
+      '    <span class="muted' + (layout === "split" ? "" : " hidden") + '" id="triageResizeHint" style="font-size:0.76rem;">Tip: Drag center bar to widen either side</span>',
+      '    <div class="triage-segmented" id="triageFontGroup" role="group" aria-label="Abstract Text Size">',
+      '      <button type="button" class="triage-seg-btn' + (fontSz === "sm" ? " active" : "") + '" data-triage-font="sm" title="Compact reading text">A&minus;</button>',
+      '      <button type="button" class="triage-seg-btn' + (fontSz === "md" ? " active" : "") + '" data-triage-font="md" title="Comfortable reading text">A</button>',
+      '      <button type="button" class="triage-seg-btn' + (fontSz === "lg" ? " active" : "") + '" data-triage-font="lg" title="Large reading text">A+</button>',
+      '    </div>',
+      '  </div>',
+      '</div>'
+    ].join("");
+
+    const leftPaneHtml = [
+      '<div class="triage-pane-left" id="triagePaneLeft">',
+      '  <div class="triage-meta-strip">',
       '    <div class="flex-row" style="justify-content:space-between;align-items:flex-start;">',
       '      <div>',
-      '        <strong>' + esc(a.correspondingName) + '</strong> ' + statusBadge(a.status) + '<br>',
+      '        <strong style="font-size:0.96rem;">' + esc(a.correspondingName) + '</strong> ' + statusBadge(a.status) + ' ' + statusBadge(a.leadDecision) + '<br>',
       '        <span class="mono muted">' + esc(a.correspondingEmail) + '</span>' + (a.affiliation ? ' &middot; <span class="muted">' + esc(a.affiliation) + '</span>' : ''),
       '      </div>',
       '      <button type="button" class="btn btn-sm" id="copyAuthorEmailBtn">Copy Email</button>',
       '    </div>',
-      a.coAuthors ? '<div class="mt-1" style="font-size:0.86rem;"><strong>Co-Authors:</strong> ' + esc(a.coAuthors) + '</div>' : '',
-      '    <div class="flex-row mt-1">' + customPairs + ' <span class="badge">' + absWordCount.toLocaleString() + ' words</span>' + (a.keywords ? ' <span class="muted">Keywords: ' + esc(a.keywords) + '</span>' : '') + '</div>',
+      a.coAuthors ? '    <div style="font-size:0.84rem;margin-top:0.4rem;"><strong>Co-Authors:</strong> ' + esc(a.coAuthors) + '</div>' : '',
+      '    <div class="flex-row" style="margin-top:0.45rem;">' + customPairs + ' <span class="badge">' + absWordCount.toLocaleString() + ' words</span>' + (a.keywords ? ' <span class="muted">Keywords: ' + esc(a.keywords) + '</span>' : '') + '</div>',
       '  </div>',
-      '  <div class="abstract-reader">' + renderStructuredAbstractHtml(a.abstractText) + '</div>',
+      parsedAbs.jumpBarHtml,
+      '  <div class="abstract-reader">' + parsedAbs.html + '</div>',
       '</div>'
     ].join("");
 
-    let rightColumnHtml = "";
+    let rightScrollHtml = "";
+    let rightFooterHtml = "";
 
     if (a.hasConflict) {
-      rightColumnHtml = '<div class="coi-banner">AUTHOR CONFLICT OF INTEREST LOCK: You are listed as an author/co-author on this chapter. Screening deliberations and decision controls are hidden.</div>';
+      rightScrollHtml = '<div class="coi-banner">AUTHOR CONFLICT OF INTEREST LOCK: You are listed as an author/co-author on this chapter. Screening deliberations and decision controls are hidden.</div>';
     } else if (a.myBookRole === "CO_EDITOR" || a.myBookRole === "LEAD_EDITOR") {
       const existingScreenings = (a.coEditorReviews || []).length === 0
-        ? '<p class="muted" style="margin:0.3rem 0;">No Co-Editor screening recommendations recorded yet.</p>'
-        : '<div class="table-wrap mb-1"><table class="data-table"><thead><tr><th>Editor</th><th>Rec.</th><th>Notes</th></tr></thead><tbody>' +
+        ? '<p class="muted" style="margin:0.2rem 0 0.5rem 0;">No Co-Editor screening recommendations recorded yet.</p>'
+        : '<div class="table-wrap mb-1"><table class="data-table"><thead><tr><th>Editor</th><th>Recommendation</th><th>Notes</th></tr></thead><tbody>' +
           a.coEditorReviews.map(function (r) {
             return '<tr><td>' + esc(r.reviewerName) + '</td><td>' + statusBadge(r.recommendation) + '</td><td>' + esc(r.comment || "—") + '</td></tr>';
           }).join("") + '</tbody></table></div>';
@@ -1374,75 +1446,210 @@
         '      <option value="RECOMMEND_REJECT">RECOMMEND REJECT</option>',
         '    </select>',
         '  </div>',
-        '  <div class="field"><label>Screening Rationale / Framing Notes</label><textarea id="coEdRecComment" rows="3" placeholder="Strengths, fit with volume, or framing adjustments..."></textarea></div>',
-        '  <button type="button" class="btn" id="saveCoEdRecBtn">Save Screening Recommendation</button>'
+        '  <div class="field"><label>Screening Rationale / Framing Notes</label><textarea id="coEdRecComment" class="triage-comment-box" style="min-height:150px;" placeholder="Strengths, fit with volume, or framing adjustments..."></textarea></div>',
+        '  <button type="button" class="btn btn-primary" id="saveCoEdRecBtn">Save Screening Recommendation</button>'
       ].join("");
 
       const coEditorBlock = a.myBookRole === "LEAD_EDITOR"
-        ? '<details class="subcard"><summary style="cursor:pointer;font-weight:700;font-size:0.86rem;">Co-Editor Screenings (' + (a.coEditorReviews || []).length + ') &amp; Notes</summary><div class="mt-1">' + existingScreenings + coEditorInner + '</div></details>'
-        : '<div class="subcard"><strong>Co-Editor Screening Recommendation</strong>' + existingScreenings + coEditorInner + '</div>';
+        ? '<details class="triage-disclosure"' + ((a.coEditorReviews || []).length > 0 ? ' open' : '') + '><summary><span>Co-Editor Screenings (' + (a.coEditorReviews || []).length + ')</span><span class="muted" style="font-size:0.75rem;">Click to expand</span></summary>' + existingScreenings + coEditorInner + '</details>'
+        : '<div class="subcard" style="background:#ffffff;"><strong>Co-Editor Screening Recommendation</strong>' + existingScreenings + coEditorInner + '</div>';
 
       const alreadyDecided = a.leadDecision && a.leadDecision !== "PENDING";
       const initialChoice = alreadyDecided ? a.leadDecision : "";
-      const hasCoAuthorMail = extractEmailsJs(a.coAuthors).length > 0;
+      const coAuthorMails = extractEmailsJs(a.coAuthors);
+      const hasCoAuthorMail = coAuthorMails.length > 0;
       const canWithdrawAbsInvite = (a.myBookRole === "LEAD_EDITOR" && a.status === "INVITED_FULL_CHAPTER");
 
-      const leadDecisionForm = a.myBookRole === "LEAD_EDITOR"
-        ? [
-            '<div class="subcard" style="border-color:#94a3b8;">',
-            '  <strong>Lead Editor Final Decision</strong>',
-            alreadyDecided
-              ? '<div class="callout mt-1" style="margin-bottom:0.65rem;padding:0.55rem 0.75rem;font-size:0.82rem;"><strong>Already decided:</strong> ' + esc(a.leadDecision.replace(/_/g, " ")) + (a.lastEmailSentAt ? ' &middot; Emailed ' + esc(formatShortDateTime(a.lastEmailSentAt)) : '') + '. Email dispatch is unchecked by default so edits do not duplicate emails.</div>'
-              : '<p class="muted" style="margin:0.25rem 0 0.6rem 0;">Choose a decision below (none pre-selected to prevent accidental invites):</p>',
-            '  <div class="decision-cards" id="leadDecCards">',
-            '    <button type="button" class="decision-card' + (initialChoice === "INVITED" ? " selected-invite" : "") + '" data-dec-choice="INVITED"><span class="decision-card-title">Invite Chapter</span><span class="decision-card-sub">Full chapter slot</span></button>',
-            '    <button type="button" class="decision-card' + (initialChoice === "INVITED_WITH_FRAMING" ? " selected-framing" : "") + '" data-dec-choice="INVITED_WITH_FRAMING"><span class="decision-card-title">Invite + Framing</span><span class="decision-card-sub">With guidance notes</span></button>',
-            '    <button type="button" class="decision-card' + (initialChoice === "REJECTED" ? " selected-reject" : "") + '" data-dec-choice="REJECTED"><span class="decision-card-title">Reject Abstract</span><span class="decision-card-sub">Decline proposal</span></button>',
-            '  </div>',
-            '  <input type="hidden" id="leadDecValue" value="' + esc(initialChoice) + '">',
-            '  <div class="field"><label>Editorial Comments / Framing Guidance (<code>{{EDITOR_COMMENTS}}</code>)</label>',
-            '    <textarea id="leadDecComment" rows="5" placeholder="Write clear, constructive framing guidance or rejection feedback...">' + esc(a.leadComment) + '</textarea>',
-            '  </div>',
-            renderCcControlsHtml("leadAbs", true, hasCoAuthorMail),
-            '  <details class="mb-1" open>',
-            '    <summary style="cursor:pointer;font-weight:600;font-size:0.82rem;color:var(--blue-800);margin-bottom:0.4rem;">Live Rendered Email Preview</summary>',
-            '    <div class="email-preview-frame" id="liveEmailPreviewBox"></div>',
-            '  </details>',
-            '  <label style="display:flex;gap:0.5rem;align-items:center;margin-bottom:0.75rem;font-size:0.86rem;cursor:pointer;">',
-            '    <input type="checkbox" id="leadSendEmailChk"' + (alreadyDecided ? '' : ' checked') + ' style="width:auto;">',
-            '    <span>' + (alreadyDecided ? 'Resend decision email via Gmail' : 'Send official decision email via Gmail') + '</span>',
-            '  </label>',
-            '  <div id="leadConfirmHost"></div>',
-            '  <div class="flex-row" style="justify-content:space-between;">',
-            '    <button type="button" class="btn btn-primary" id="saveLeadDecBtn">' + (alreadyDecided ? 'Update Decision' : 'Record Final Decision') + '</button>',
-            canWithdrawAbsInvite
-              ? '    <button type="button" class="btn btn-danger btn-sm" id="withdrawAbsInviteBtn">Withdraw Invitation...</button>'
-              : '',
-            '  </div>',
-            '</div>'
-          ].join("")
-        : '<p class="muted"><em>As Co-Editor, your screening recommendation is visible to the Lead Editor for final decision.</em></p>';
+      if (a.myBookRole === "LEAD_EDITOR") {
+        const initCommentWords = countWords(a.leadComment);
+        rightScrollHtml = [
+          alreadyDecided
+            ? '<div class="callout" style="margin-bottom:0.85rem;padding:0.6rem 0.85rem;font-size:0.82rem;"><strong>Previously decided:</strong> ' + esc(a.leadDecision.replace(/_/g, " ")) + (a.lastEmailSentAt ? ' &middot; Emailed ' + esc(formatShortDateTime(a.lastEmailSentAt)) : '') + '. Email dispatch is unchecked below so note edits do not duplicate emails.</div>'
+            : '',
+          '<div class="field" style="margin-bottom:0.65rem;">',
+          '  <label style="font-size:0.85rem;color:var(--blue-900);">1. Final Editorial Decision' + (alreadyDecided ? '' : ' <span class="muted" style="font-weight:400;">(select one)</span>') + '</label>',
+          '  <div class="decision-cards" id="leadDecCards">',
+          '    <button type="button" class="decision-card' + (initialChoice === "INVITED" ? " selected-invite" : "") + '" data-dec-choice="INVITED"><span class="decision-card-title">Invite Chapter</span><span class="decision-card-sub">Full chapter slot</span></button>',
+          '    <button type="button" class="decision-card' + (initialChoice === "INVITED_WITH_FRAMING" ? " selected-framing" : "") + '" data-dec-choice="INVITED_WITH_FRAMING"><span class="decision-card-title">Invite + Framing</span><span class="decision-card-sub">With guidance notes</span></button>',
+          '    <button type="button" class="decision-card' + (initialChoice === "REJECTED" ? " selected-reject" : "") + '" data-dec-choice="REJECTED"><span class="decision-card-title">Reject Abstract</span><span class="decision-card-sub">Decline proposal</span></button>',
+          '  </div>',
+          '  <input type="hidden" id="leadDecValue" value="' + esc(initialChoice) + '">',
+          '</div>',
+          '<div class="field">',
+          '  <div class="flex-row" style="justify-content:space-between;margin-bottom:0.3rem;">',
+          '    <label for="leadDecComment" style="margin:0;font-size:0.85rem;color:var(--blue-900);">2. Editorial Comments / Framing Guidance (<code>{{EDITOR_COMMENTS}}</code>)</label>',
+          '    <span class="muted" id="leadCommentWordCount" style="font-size:0.78rem;">' + initCommentWords + ' words</span>',
+          '  </div>',
+          '  <textarea id="leadDecComment" class="triage-comment-box" placeholder="Write clear, constructive framing guidance or rejection feedback for the author...">' + esc(a.leadComment) + '</textarea>',
+          '</div>',
+          '<details class="triage-disclosure" id="leadCcDisclosure">',
+          '  <summary><span>CC / Additional Recipients (Optional)</span><span class="badge" id="leadCcSummaryBadge">' + (hasCoAuthorMail ? (coAuthorMails.length + ' auto-CC') : 'None') + '</span></summary>',
+          renderCcControlsHtml("leadAbs", true, hasCoAuthorMail, true),
+          '</details>',
+          '<details class="triage-disclosure" id="leadEmailPreviewDisclosure">',
+          '  <summary><span>Preview Rendered Email</span><span class="muted" id="leadEmailSummaryLine" style="font-size:0.76rem;">Click to inspect before sending</span></summary>',
+          '  <div class="email-preview-frame" id="liveEmailPreviewBox"></div>',
+          '</details>',
+          coEditorBlock
+        ].join("");
 
-      rightColumnHtml = '<div class="triage-right-sticky">' + leadDecisionForm + coEditorBlock + '</div>';
+        rightFooterHtml = [
+          '<div id="leadConfirmHost"></div>',
+          '<div class="flex-row" style="justify-content:space-between;align-items:center;">',
+          '  <label style="display:inline-flex;gap:0.45rem;align-items:center;font-size:0.84rem;cursor:pointer;margin:0;">',
+          '    <input type="checkbox" id="leadSendEmailChk"' + (alreadyDecided ? '' : ' checked') + ' style="width:auto;">',
+          '    <span>' + (alreadyDecided ? 'Resend decision email via Gmail' : 'Send official decision email via Gmail') + '</span>',
+          '  </label>',
+          '  <div class="flex-row">',
+          canWithdrawAbsInvite
+            ? '    <button type="button" class="btn btn-danger btn-sm" id="withdrawAbsInviteBtn">Withdraw Invitation...</button>'
+            : '',
+          '    <button type="button" class="btn btn-primary" id="saveLeadDecBtn">' + (alreadyDecided ? 'Update Decision' : 'Record Final Decision') + '</button>',
+          '  </div>',
+          '</div>'
+        ].join("");
+      } else {
+        rightScrollHtml = coEditorBlock + '<p class="muted"><em>As Co-Editor, your screening recommendation is visible to the Lead Editor for final decision.</em></p>';
+      }
     } else {
-      rightColumnHtml = [
-        '<div class="subcard">',
+      rightScrollHtml = [
+        '<div class="subcard" style="background:#ffffff;">',
         '  <strong>Editorial Screening Status:</strong> ' + statusBadge(a.status) + '<br>',
         '  <div class="mt-1"><strong>Editorial Feedback / Notes:</strong><div style="white-space:pre-wrap;margin-top:0.35rem;">' + esc(a.leadComment || "Pending editorial screening.") + '</div></div>',
         '</div>'
       ].join("");
     }
 
+    const rightPaneHtml = [
+      '<div class="triage-pane-right" id="triagePaneRight">',
+      '  <div class="triage-right-scroll">' + rightScrollHtml + '</div>',
+      rightFooterHtml ? ('  <div class="triage-right-footer">' + rightFooterHtml + '</div>') : '',
+      '</div>'
+    ].join("");
+
+    const bodyClasses = "triage-body layout-" + layout + " active-" + focusTab + " font-" + fontSz;
+    const modalHtml = [
+      toolbarHtml,
+      '<div class="' + bodyClasses + '" id="triageBody" style="--triage-left:' + state.triageSplitPct + '%;">',
+      leftPaneHtml,
+      '  <div class="triage-resizer" id="triageResizer" title="Drag to resize panes (double-click to reset)"></div>',
+      rightPaneHtml,
+      '</div>'
+    ].join("");
+
     openModal(
       '<span class="mono">' + esc(a.submissionId) + '</span> &mdash; ' + esc(a.chapterTitle),
-      '<div class="triage-split">' + leftColumnHtml + rightColumnHtml + '</div>',
-      { wide: true, headerActionsHtml: navHtml }
+      modalHtml,
+      { fullscreen: true, headerActionsHtml: navHtml }
     );
+
+    const triageBody = document.getElementById("triageBody");
+    const initialCommentVal = a.leadComment || "";
+    const initialDecisionVal = (a.leadDecision && a.leadDecision !== "PENDING") ? a.leadDecision : "";
+
+    // Guard against accidentally losing typed comments on Prev / Next
+    const navigateTo = function (targetIdx) {
+      const commentBox = document.getElementById("leadDecComment");
+      const decInput = document.getElementById("leadDecValue");
+      const dirtyComment = commentBox && commentBox.value !== initialCommentVal;
+      const dirtyDec = decInput && decInput.value !== initialDecisionVal;
+      if ((dirtyComment || dirtyDec) && !window.confirm("You have unsaved decision or comment changes on " + a.submissionId + ". Leave without saving?")) {
+        return;
+      }
+      openAbstractTriageModal(filteredList, targetIdx);
+    };
 
     const prevBtn = document.getElementById("triagePrevBtn");
     const nextBtn = document.getElementById("triageNextBtn");
-    if (prevBtn && hasPrev) prevBtn.onclick = function () { openAbstractTriageModal(filteredList, currentIndex - 1); };
-    if (nextBtn && hasNext) nextBtn.onclick = function () { openAbstractTriageModal(filteredList, currentIndex + 1); };
+    if (prevBtn && hasPrev) prevBtn.onclick = function () { navigateTo(currentIndex - 1); };
+    if (nextBtn && hasNext) nextBtn.onclick = function () { navigateTo(currentIndex + 1); };
+
+    // Layout mode switcher (toggles CSS classes in-place — preserves all typed text!)
+    Array.from(document.querySelectorAll("[data-triage-layout]")).forEach(function (btn) {
+      btn.onclick = function () {
+        const nextLayout = btn.getAttribute("data-triage-layout");
+        state.triageLayout = nextLayout;
+        try { localStorage.setItem("levms_v25_triage_layout", nextLayout); } catch (e) {}
+        triageBody.classList.remove("layout-split", "layout-stacked", "layout-tabs");
+        triageBody.classList.add("layout-" + nextLayout);
+        Array.from(document.querySelectorAll("[data-triage-layout]")).forEach(function (b) {
+          b.classList.toggle("active", b === btn);
+        });
+        const focusGroup = document.getElementById("triageFocusTabGroup");
+        if (focusGroup) focusGroup.classList.toggle("hidden", nextLayout !== "tabs");
+        const hint = document.getElementById("triageResizeHint");
+        if (hint) hint.classList.toggle("hidden", nextLayout !== "split");
+      };
+    });
+
+    // Focus tab switcher (Read Abstract vs Write Decision & Comments)
+    Array.from(document.querySelectorAll("[data-triage-tab]")).forEach(function (btn) {
+      btn.onclick = function () {
+        const nextFocus = btn.getAttribute("data-triage-tab");
+        state.triageFocusTab = nextFocus;
+        triageBody.classList.remove("active-read", "active-decide");
+        triageBody.classList.add("active-" + nextFocus);
+        Array.from(document.querySelectorAll("[data-triage-tab]")).forEach(function (b) {
+          b.classList.toggle("active", b === btn);
+        });
+      };
+    });
+
+    // Reading font-size toggle
+    Array.from(document.querySelectorAll("[data-triage-font]")).forEach(function (btn) {
+      btn.onclick = function () {
+        const nextFont = btn.getAttribute("data-triage-font");
+        state.triageFontSize = nextFont;
+        try { localStorage.setItem("levms_v25_triage_font", nextFont); } catch (e) {}
+        triageBody.classList.remove("font-sm", "font-md", "font-lg");
+        triageBody.classList.add("font-" + nextFont);
+        Array.from(document.querySelectorAll("[data-triage-font]")).forEach(function (b) {
+          b.classList.toggle("active", b === btn);
+        });
+      };
+    });
+
+    // Draggable Split Divider
+    const resizer = document.getElementById("triageResizer");
+    if (resizer) {
+      resizer.ondblclick = function () {
+        state.triageSplitPct = 54;
+        triageBody.style.setProperty("--triage-left", "54%");
+        try { localStorage.setItem("levms_v25_triage_split", "54"); } catch (e) {}
+      };
+      resizer.onmousedown = function (ev) {
+        ev.preventDefault();
+        resizer.classList.add("is-dragging");
+        document.body.style.cursor = "col-resize";
+        document.body.style.userSelect = "none";
+        const onMove = function (moveEv) {
+          const rect = triageBody.getBoundingClientRect();
+          if (!rect.width) return;
+          const pct = Math.round(((moveEv.clientX - rect.left) / rect.width) * 100);
+          const clamped = Math.max(32, Math.min(70, pct));
+          state.triageSplitPct = clamped;
+          triageBody.style.setProperty("--triage-left", clamped + "%");
+        };
+        const onUp = function () {
+          resizer.classList.remove("is-dragging");
+          document.body.style.cursor = "";
+          document.body.style.userSelect = "";
+          try { localStorage.setItem("levms_v25_triage_split", String(state.triageSplitPct)); } catch (e) {}
+          document.removeEventListener("mousemove", onMove);
+          document.removeEventListener("mouseup", onUp);
+        };
+        document.addEventListener("mousemove", onMove);
+        document.addEventListener("mouseup", onUp);
+      };
+    }
+
+    // Section Jump Pills inside Reading Pane
+    Array.from(document.querySelectorAll("[data-jump-sec]")).forEach(function (pill) {
+      pill.onclick = function () {
+        const target = document.getElementById(pill.getAttribute("data-jump-sec"));
+        if (target) target.scrollIntoView({ behavior: "smooth", block: "start" });
+      };
+    });
 
     const copyEmailBtn = document.getElementById("copyAuthorEmailBtn");
     if (copyEmailBtn) {
@@ -1478,8 +1685,20 @@
     const previewBox = document.getElementById("liveEmailPreviewBox");
     if (leadValEl && leadCommentEl && previewBox) {
       const updatePreview = function () {
+        const wcEl = document.getElementById("leadCommentWordCount");
+        if (wcEl) wcEl.textContent = countWords(leadCommentEl.value) + " words";
+
+        const ccList = resolvePreviewCcList("leadAbs", a.correspondingEmail, a.bookCode, a.coAuthors, true);
+        const ccBadge = document.getElementById("leadCcSummaryBadge");
+        if (ccBadge) {
+          ccBadge.textContent = ccList.length ? (ccList.length + " CC") : "None";
+          ccBadge.className = ccList.length ? "badge badge-blue" : "badge";
+        }
+
         const dec = leadValEl.value;
+        const sumLine = document.getElementById("leadEmailSummaryLine");
         if (!dec) {
+          if (sumLine) sumLine.textContent = "Select a decision first";
           previewBox.innerHTML = '<div class="email-preview-body muted">Select a decision card above (Invite, Invite + Framing, or Reject) to preview the exact email that will be sent.</div>';
           return;
         }
@@ -1498,9 +1717,9 @@
           ACTION_URL: dec === "REJECTED" ? baseUrl : (baseUrl + "?authorToken=<one-click-author-token>"),
           PORTAL_URL: baseUrl
         };
-        const ccList = resolvePreviewCcList("leadAbs", a.correspondingEmail, a.bookCode, a.coAuthors, true);
         const subj = tpl ? interpolateJs(tpl.subjectTemplate, vars) : ("[" + a.bookCode + "] " + dec + " (" + a.submissionId + ")");
         const body = tpl ? interpolateJs(tpl.bodyTemplate, vars) : vars.EDITOR_COMMENTS;
+        if (sumLine) sumLine.textContent = "To: " + a.correspondingEmail + (ccList.length ? (" +" + ccList.length + " CC") : "");
 
         previewBox.innerHTML = [
           '<div class="email-preview-head">',
@@ -1508,7 +1727,7 @@
           ccList.length ? '  <div><strong>CC:</strong> ' + esc(ccList.join(", ")) + '</div>' : '',
           '  <div><strong>Subject:</strong> ' + esc(subj) + '</div>',
           '</div>',
-          '<div class="email-preview-body" style="max-height:220px;">' + esc(body) + '</div>'
+          '<div class="email-preview-body" style="max-height:280px;">' + esc(body) + '</div>'
         ].join("");
       };
 
@@ -1548,7 +1767,6 @@
             }, ccData));
             await Promise.all([loadTabContent("abstracts"), loadTabContent("manuscripts")]);
             renderAll();
-            // Advance smoothly or stay refreshed
             const nextFiltered = getFilteredSortedAbstracts();
             if (nextFiltered.length > 0 && currentIndex < nextFiltered.length) {
               openAbstractTriageModal(nextFiltered, Math.min(currentIndex, nextFiltered.length - 1));
@@ -1573,11 +1791,10 @@
           executeSaveDecision(e.currentTarget);
           return;
         }
-        // Require explicit inline confirmation before emailing an author
         const ccList = resolvePreviewCcList("leadAbs", a.correspondingEmail, a.bookCode, a.coAuthors, true);
         const host = document.getElementById("leadConfirmHost");
         host.innerHTML = [
-          '<div class="confirm-box mb-1">',
+          '<div class="confirm-box mb-1" style="margin-top:0;">',
           '  <strong>Confirm Email Dispatch:</strong> Record <code>' + esc(dec.replace(/_/g, " ")) + '</code> and email <strong>' + esc(a.correspondingEmail) + '</strong>' + (ccList.length ? ' (CC: ' + esc(ccList.join(", ")) + ')' : '') + '?',
           '  <div class="flex-row mt-1">',
           '    <button type="button" class="btn btn-primary btn-sm" id="confirmDispatchDecBtn">Yes, Save &amp; Send Email</button>',
@@ -2196,7 +2413,7 @@
             '    </div>',
             '    <div class="field"><label>Revision / Production Deadline</label><input type="date" id="msNextDeadline" value="' + esc(toIsoDateForInput(m.deadlineDate)) + '"></div>',
             '  </div>',
-            '  <div class="field"><label>Editorial Decision Letter / Synthesis (<code>{{EDITOR_COMMENTS}}</code>)</label><textarea id="msEditorComments" placeholder="Synthesize reviewer feedback and required revisions for the author..."></textarea></div>',
+            '  <div class="field"><label>Editorial Decision Letter / Synthesis (<code>{{EDITOR_COMMENTS}}</code>)</label><textarea id="msEditorComments" class="triage-comment-box" style="min-height:170px;" placeholder="Synthesize reviewer feedback and required revisions for the author..."></textarea></div>',
             renderCcControlsHtml("msDec", true, hasMsCoAuthorMail),
             '  <label style="display:flex;gap:0.5rem;align-items:center;margin-bottom:0.75rem;">',
             '    <input type="checkbox" id="msDecSendEmailChk" checked style="width:auto;"> <span>Send decision email automatically to author (and any CC recipients)</span>',
