@@ -7,7 +7,8 @@ window.LEVMS_API = (function () {
     batchImportAbstracts: 90000,
     submitManuscript: 90000,
     downloadManuscriptProxy: 90000,
-    cleanupDuplicateAbstracts: 90000
+    cleanupDuplicateAbstracts: 90000,
+    sendBulkEmail: 120000
   };
 
   async function call(action, payload, opts) {

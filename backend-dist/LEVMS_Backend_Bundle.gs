@@ -14,6 +14,7 @@
  *  - Normalized dd/MM/yyyy dates (auto-fixes M/D/YYYY cells like 2/28/2027)
  *  - In-App Audit Log viewer, Active Sheet/Drive diagnostics & Test Email sender
  *  - Word count tracking from browser .docx scrubber metadata
+ *  - Bulk Mailing with tickbox status/recipient filtering, live preview & quota-safe batching
  *  - Zero hardcoded passwords in source code (safe for GitHub backups)
  *
  * IMPORTANT: In Google Apps Script, keep ONLY this Code.gs file (and appsscript.json).
@@ -45,7 +46,7 @@ const FIRST_TIME_SETUP = {
   FRONTEND_URL: SYSTEM_CONFIG.DEFAULT_FRONTEND_URL
 };
 
-const LEVMS_VERSION = '2.5.0-model-a';
+const LEVMS_VERSION = '2.5.2-model-a';
 
 const SCHEMA = {
   Books: [
@@ -417,6 +418,7 @@ function routeAction_(action, payload) {
     case 'submitPeerReview': return handleSubmitPeerReview_(ss, payload);
     case 'recordManuscriptDecision': return handleRecordManuscriptDecision_(ss, payload);
     case 'sendReminderEmail': return handleSendReminderEmail_(ss, payload);
+    case 'sendBulkEmail': return handleSendBulkEmail_(ss, payload);
 
     default:
       throw new Error('Unknown API action: ' + action);
@@ -3545,6 +3547,11 @@ const DEFAULT_EMAIL_TEMPLATES = [
     key: 'REVIEWER_REMINDER',
     subject: '[{{BOOK_CODE}}] Friendly Reminder: Peer Review Due {{DEADLINE}} ({{SUBMISSION_ID}})',
     body: 'Dear {{AUTHOR_NAME}},\n\nWe hope you are doing well. This is a gentle reminder regarding your double-blind peer review of "{{CHAPTER_TITLE}}" ({{SUBMISSION_ID}}) for "{{BOOK_TITLE}}".\n\n{{EDITOR_COMMENTS}}\n\nTarget Review Due Date: {{DEADLINE}}\n\nOne-Click Reviewer Workspace (no sign-in required):\n{{ACTION_URL}}\n\nThank you very much for your valuable time and scholarship.\n\nWarm regards,\nEditorial Team — {{BOOK_TITLE}}'
+  },
+  {
+    key: 'BULK_ANNOUNCEMENT',
+    subject: '[{{BOOK_CODE}}] Editorial Update: {{BOOK_TITLE}} ({{SUBMISSION_ID}})',
+    body: 'Dear {{AUTHOR_NAME}},\n\nWe hope you are doing well. We are writing with an editorial update regarding "{{CHAPTER_TITLE}}" ({{SUBMISSION_ID}}) for "{{BOOK_TITLE}}".\n\nPlease write your update or instructions here.\n\nEditorial Portal:\n{{PORTAL_URL}}\n\nWarm regards,\nEditorial Team — {{BOOK_TITLE}}'
   }
 ];
 
@@ -3766,15 +3773,28 @@ function handleSendTestEmailTemplate_(ss, payload) {
 
   const sampleVars = {
     AUTHOR_NAME: actor.FullName || 'Dr. Sample Contributor',
+    RECIPIENT_NAME: actor.FullName || 'Dr. Sample Contributor',
     BOOK_TITLE: book.Title,
     BOOK_CODE: book.BookCode,
     SUBMISSION_ID: 'SUB-01',
     CHAPTER_TITLE: 'Sample Chapter Title for Email Formatting Check',
+    STATUS: 'Accepted',
     EDITOR_COMMENTS: '1. Clarify the theoretical framing.\n2. Keep the chapter strictly within the 6,000-word limit.',
     DEADLINE: formatCleanDate_(book.ManuscriptDeadline) || '28/02/2027',
     ACTION_URL: getFrontendUrl_() + '?authorToken=SAMPLE_TEST_PREVIEW_TOKEN',
     PORTAL_URL: getFrontendUrl_()
   };
+
+  if (payload.previewVars && typeof payload.previewVars === 'object') {
+    ['AUTHOR_NAME', 'RECIPIENT_NAME', 'BOOK_TITLE', 'BOOK_CODE', 'SUBMISSION_ID', 'CHAPTER_TITLE', 'STATUS', 'DEADLINE'].forEach(function(k) {
+      if (payload.previewVars[k] !== undefined && payload.previewVars[k] !== null && String(payload.previewVars[k]).trim() !== '') {
+        sampleVars[k] = String(payload.previewVars[k]);
+      }
+    });
+    if (sampleVars.AUTHOR_NAME && !payload.previewVars.RECIPIENT_NAME) {
+      sampleVars.RECIPIENT_NAME = sampleVars.AUTHOR_NAME;
+    }
+  }
 
   const subject = '[TEST PREVIEW] ' + interpolateTemplate_(subjectTpl, sampleVars);
   const body = interpolateTemplate_(bodyTpl, sampleVars);
@@ -3789,5 +3809,285 @@ function handleSendTestEmailTemplate_(ss, payload) {
 
   if (!mailRes.sent) throw new Error(mailRes.warning || 'Could not send test email.');
   appendAudit_(ss, actor.emailNorm, 'SEND_TEST_EMAIL', String(payload.templateKey || 'TEMPLATE'), book.BookCode, subject);
-  return { ok: true, message: 'Test email sent to ' + actor.emailNorm + ' (remaining daily quota: ' + mailRes.remaining + ').' };
+  return { ok: true, message: 'Test email sent to ' + actor.emailNorm + ' (remaining daily quota: ' + mailRes.remaining + ').', remainingEmailQuota: mailRes.remaining };
+}
+
+function formatBulkStatusLabel_(rawStatus) {
+  const s = String(rawStatus || '').trim().toUpperCase();
+  const labels = {
+    ABSTRACT_SUBMITTED: 'Abstract Not Reviewed (Pending)',
+    UNDER_TRIAGE: 'Abstract Under Triage',
+    INVITED_FULL_CHAPTER: 'Invited Full Chapter',
+    ABSTRACT_REJECTED: 'Abstract Rejected',
+    AWAITING_MANUSCRIPT: 'Invited — Awaiting Manuscript Upload',
+    MANUSCRIPT_SUBMITTED: 'Manuscript Uploaded — Not Yet Reviewed',
+    REVISED_SUBMITTED: 'Revised Manuscript Uploaded',
+    UNDER_REVIEW: 'Under Peer Review',
+    REVIEWS_COMPLETED: 'Reviews Completed',
+    REVISION_REQUESTED: 'Revision Requested',
+    ACCEPTED: 'Accepted',
+    REJECTED: 'Rejected',
+    INVITATION_WITHDRAWN: 'Withdrawn',
+    INVITED: 'Reviewer Invited (Awaiting Response)',
+    ACCEPTED_INVITE: 'Reviewer Accepted (Review Pending)',
+    COMPLETED: 'Review Completed',
+    DECLINED_INVITE: 'Reviewer Declined',
+    WITHDRAWN: 'Withdrawn'
+  };
+  return labels[s] || s.replace(/_/g, ' ');
+}
+
+function handleSendBulkEmail_(ss, payload) {
+  const actor = requireSession_(ss, payload.sessionToken);
+  const subjectTpl = String(payload.subjectTemplate || '').trim();
+  const bodyTpl = String(payload.bodyTemplate || '').trim();
+  const recipients = Array.isArray(payload.recipients) ? payload.recipients : [];
+
+  if (!subjectTpl || !bodyTpl) {
+    throw new Error('Both Subject and Message Body are required for bulk mailing.');
+  }
+  if (recipients.length === 0) {
+    throw new Error('Please select at least one recipient.');
+  }
+  if (recipients.length > 50) {
+    throw new Error('Bulk mailing supports up to 50 recipients per batch request. Please send in smaller batches.');
+  }
+
+  const books = readTable_(ss, 'Books');
+  const bookMap = {};
+  books.forEach(function(b) { bookMap[String(b.BookCode).toUpperCase()] = b; });
+
+  const abstracts = readTable_(ss, 'Abstracts');
+  const absById = {};
+  abstracts.forEach(function(a) { absById[a.AbstractID] = a; });
+
+  const manuscripts = readTable_(ss, 'Manuscripts');
+  const msById = {};
+  const msByAbsId = {};
+  const msByBookSub = {};
+  manuscripts.forEach(function(m) {
+    msById[m.ManuscriptID] = m;
+    if (m.AbstractID) msByAbsId[m.AbstractID] = m;
+    const bsKey = String(m.BookCode || '').toUpperCase() + '::' + String(m.SubmissionID || '').toUpperCase();
+    if (!msByBookSub[bsKey]) msByBookSub[bsKey] = m;
+  });
+
+  const reviews = readTable_(ss, 'Reviews');
+  const revById = {};
+  reviews.forEach(function(r) { revById[r.ReviewID] = r; });
+
+  const portalUrl = getFrontendUrl_();
+  const needsActionUrl = /\{\{\s*ACTION_URL\s*\}\}/i.test(subjectTpl + '\n' + bodyTpl);
+
+  const results = [];
+  let sentCount = 0;
+  let skippedQuotaCount = 0;
+  let failedCount = 0;
+  let quotaExhausted = false;
+  const sentTargets = [];
+  const bookCodesUsed = {};
+
+  for (let i = 0; i < recipients.length; i++) {
+    const item = recipients[i] || {};
+    const recipientKey = String(item.recipientKey || ('row-' + i));
+    const recipientType = String(item.recipientType || 'AUTHOR').trim().toUpperCase();
+
+    let book = null;
+    let bCode = '';
+    let abs = null;
+    let ms = null;
+    let rev = null;
+    let targetEmail = '';
+    let targetName = '';
+    let submissionId = '';
+    let chapterTitle = '';
+    let statusRaw = '';
+    let deadline = '';
+    let actionUrl = portalUrl;
+
+    if (recipientType === 'REVIEWER') {
+      rev = item.reviewId ? revById[item.reviewId] : null;
+      if (!rev) {
+        failedCount++;
+        results.push({ recipientKey: recipientKey, status: 'FAILED', error: 'Reviewer assignment not found.' });
+        continue;
+      }
+      ms = rev.ManuscriptID ? msById[rev.ManuscriptID] : null;
+      abs = (ms && ms.AbstractID) ? absById[ms.AbstractID] : null;
+      bCode = String(rev.BookCode || '').toUpperCase();
+      book = bookMap[bCode];
+      if (!book || getActorBookRole_(book, actor) !== 'LEAD_EDITOR') {
+        failedCount++;
+        results.push({ recipientKey: recipientKey, email: rev.ReviewerEmail, name: rev.ReviewerName, submissionId: rev.SubmissionID, bookCode: bCode, status: 'FAILED', error: 'Only a Lead Editor or Admin of ' + (bCode || 'this volume') + ' can bulk-email its recipients.' });
+        continue;
+      }
+      if (hasAuthorConflict_(abs || ms, actor.emailNorm)) {
+        failedCount++;
+        results.push({ recipientKey: recipientKey, email: '', name: 'Conflicted Reviewer', submissionId: rev.SubmissionID, bookCode: bCode, status: 'FAILED', error: 'CONFLICT OF INTEREST LOCK: Cannot email reviewers on your own chapter.' });
+        continue;
+      }
+      targetEmail = String(rev.ReviewerEmail || '').trim().toLowerCase();
+      targetName = rev.ReviewerName || targetEmail;
+      submissionId = rev.SubmissionID || (ms ? ms.SubmissionID : '');
+      chapterTitle = ms ? ms.ChapterTitle : '';
+      statusRaw = rev.Status || 'INVITED';
+      deadline = formatCleanDate_(rev.DueDate) || 'at your earliest convenience';
+    } else {
+      ms = item.manuscriptId ? msById[item.manuscriptId] : null;
+      abs = item.abstractId ? absById[item.abstractId] : null;
+      if (ms && !abs && ms.AbstractID) {
+        abs = absById[ms.AbstractID] || null;
+      }
+      if (abs && !ms) {
+        const bsKey = String(abs.BookCode || '').toUpperCase() + '::' + String(abs.SubmissionID || '').toUpperCase();
+        ms = msByAbsId[abs.AbstractID] || msByBookSub[bsKey] || null;
+      }
+      if (!abs && !ms) {
+        failedCount++;
+        results.push({ recipientKey: recipientKey, status: 'FAILED', error: 'Author submission record not found.' });
+        continue;
+      }
+      bCode = String((ms && ms.BookCode) || (abs && abs.BookCode) || '').toUpperCase();
+      book = bookMap[bCode];
+      if (!book || getActorBookRole_(book, actor) !== 'LEAD_EDITOR') {
+        failedCount++;
+        results.push({ recipientKey: recipientKey, email: (ms && ms.CorrespondingEmail) || (abs && abs.CorrespondingEmail) || '', name: (abs && abs.CorrespondingName) || '', submissionId: (ms && ms.SubmissionID) || (abs && abs.SubmissionID) || '', bookCode: bCode, status: 'FAILED', error: 'Only a Lead Editor or Admin of ' + (bCode || 'this volume') + ' can bulk-email its recipients.' });
+        continue;
+      }
+      targetEmail = String((ms && ms.CorrespondingEmail) || (abs && abs.CorrespondingEmail) || '').trim().toLowerCase();
+      targetName = (abs && abs.CorrespondingName) || targetEmail;
+      submissionId = (ms && ms.SubmissionID) || (abs && abs.SubmissionID) || '';
+      chapterTitle = (ms && ms.ChapterTitle) || (abs && abs.ChapterTitle) || '';
+      if (abs && String(abs.Status || '').toUpperCase() === 'ABSTRACT_REJECTED') {
+        statusRaw = 'ABSTRACT_REJECTED';
+      } else {
+        statusRaw = (ms && ms.Status) || (abs && abs.Status) || 'ABSTRACT_SUBMITTED';
+      }
+      deadline = formatCleanDate_((ms && ms.DeadlineDate) || (ms ? book.ManuscriptDeadline : book.AbstractDeadline)) || 'TBA';
+    }
+
+    if (!targetEmail || targetEmail.indexOf('@') === -1) {
+      failedCount++;
+      results.push({ recipientKey: recipientKey, email: targetEmail, name: targetName, submissionId: submissionId, bookCode: bCode, status: 'FAILED', error: 'Invalid or missing recipient email address.' });
+      continue;
+    }
+
+    if (quotaExhausted || MailApp.getRemainingDailyQuota() < 1) {
+      quotaExhausted = true;
+      skippedQuotaCount++;
+      results.push({ recipientKey: recipientKey, email: targetEmail, name: targetName, submissionId: submissionId, bookCode: bCode, status: 'SKIPPED_QUOTA', error: 'Daily Gmail quota reached (0 remaining).' });
+      continue;
+    }
+
+    // Only reuse/issue one-click links when {{ACTION_URL}} is actually referenced in the message
+    if (needsActionUrl) {
+      if (recipientType === 'REVIEWER' && rev && ms && (rev.Status === 'INVITED' || rev.Status === 'ACCEPTED_INVITE')) {
+        let rawToken = getReviewerRawToken_(ms, rev.ReviewID);
+        const isExpiring = !rev.TokenExpiresAt || new Date(rev.TokenExpiresAt).getTime() < (Date.now() + 7 * 24 * 3600 * 1000);
+        if (!rawToken || isExpiring) {
+          rawToken = randomToken_(40);
+          rev.OneClickTokenHash = sha256Hex_(rawToken);
+          rev.TokenExpiresAt = new Date(Date.now() + 60 * 24 * 3600 * 1000).toISOString();
+          rev.UpdatedAt = nowIso_();
+          updateRowObject_(ss, 'Reviews', rev._rowIndex, rev);
+          saveReviewerRawToken_(ms, rev.ReviewID, rawToken);
+          ms.UpdatedAt = nowIso_();
+          updateRowObject_(ss, 'Manuscripts', ms._rowIndex, ms);
+        }
+        actionUrl = buildReviewerOneClickUrl_(rawToken);
+      } else if (recipientType === 'AUTHOR' && ms && ms.Status !== 'INVITATION_WITHDRAWN' && statusRaw !== 'ABSTRACT_REJECTED') {
+        const parsedMs = safeJsonParse_(ms.AssignedReviewersJSON, {});
+        const hasValidToken = parsedMs && parsedMs.authorRawToken && parsedMs.authorTokenHash && parsedMs.authorTokenExpiresAt &&
+          new Date(parsedMs.authorTokenExpiresAt).getTime() > (Date.now() + 7 * 24 * 3600 * 1000);
+        let rawAuthorToken = '';
+        if (hasValidToken) {
+          rawAuthorToken = parsedMs.authorRawToken;
+        } else {
+          rawAuthorToken = issueAuthorUploadToken_(ms);
+          ms.UpdatedAt = nowIso_();
+          updateRowObject_(ss, 'Manuscripts', ms._rowIndex, ms);
+        }
+        actionUrl = buildAuthorOneClickUrl_(rawAuthorToken);
+      }
+    }
+
+    const ccStr = buildCcRecipients_({
+      primaryTo: targetEmail,
+      ccRaw: payload.ccEmails,
+      ccCoAuthors: recipientType === 'AUTHOR' && Boolean(payload.ccCoAuthors),
+      coAuthorsRaw: abs ? abs.CoAuthorsJSON : '',
+      ccBookTeam: Boolean(payload.ccBookTeam),
+      bookRow: book
+    });
+
+    const vars = {
+      AUTHOR_NAME: targetName,
+      RECIPIENT_NAME: targetName,
+      BOOK_TITLE: book.Title,
+      BOOK_CODE: bCode,
+      SUBMISSION_ID: submissionId,
+      CHAPTER_TITLE: chapterTitle,
+      STATUS: formatBulkStatusLabel_(statusRaw),
+      DEADLINE: deadline,
+      ACTION_URL: actionUrl,
+      PORTAL_URL: portalUrl,
+      EDITOR_COMMENTS: ''
+    };
+
+    const renderedSubject = interpolateTemplate_(subjectTpl, vars);
+    const renderedBody = interpolateTemplate_(bodyTpl, vars);
+
+    try {
+      const mailRes = sendQuotaSafeEmail_({
+        to: targetEmail,
+        cc: ccStr,
+        subject: renderedSubject,
+        body: renderedBody,
+        senderName: book.SenderName || (book.Title + ' Editorial Team'),
+        replyTo: book.ReplyToEmail || undefined
+      });
+
+      if (!mailRes.sent) {
+        quotaExhausted = true;
+        skippedQuotaCount++;
+        results.push({ recipientKey: recipientKey, email: targetEmail, name: targetName, submissionId: submissionId, bookCode: bCode, status: 'SKIPPED_QUOTA', error: mailRes.warning || 'Daily Gmail quota reached.' });
+      } else {
+        sentCount++;
+        bookCodesUsed[bCode] = true;
+        sentTargets.push((submissionId ? submissionId + ':' : '') + targetEmail);
+        results.push({ recipientKey: recipientKey, email: targetEmail, name: targetName, submissionId: submissionId, bookCode: bCode, status: 'SENT', ccSent: mailRes.cc || '', warning: mailRes.warning || '' });
+      }
+    } catch (sendErr) {
+      failedCount++;
+      results.push({ recipientKey: recipientKey, email: targetEmail, name: targetName, submissionId: submissionId, bookCode: bCode, status: 'FAILED', error: String(sendErr && sendErr.message ? sendErr.message : sendErr) });
+    }
+  }
+
+  if (sentCount > 0) {
+    const booksList = Object.keys(bookCodesUsed);
+    const auditBook = booksList.length === 1 ? booksList[0] : (booksList.join(', ') || 'MULTI');
+    const subjSnippet = subjectTpl.replace(/\s+/g, ' ').slice(0, 80);
+    const targetPreview = sentTargets.slice(0, 12).join(', ') + (sentTargets.length > 12 ? ' (+' + (sentTargets.length - 12) + ' more)' : '');
+    appendAudit_(
+      ss,
+      actor.emailNorm,
+      'BULK_EMAIL',
+      sentCount + ' sent',
+      auditBook,
+      'Subject: "' + subjSnippet + '" | Sent: ' + sentCount +
+        (skippedQuotaCount ? ', Skipped(Quota): ' + skippedQuotaCount : '') +
+        (failedCount ? ', Failed: ' + failedCount : '') +
+        ' | ' + targetPreview
+    );
+  }
+
+  return {
+    ok: true,
+    results: results,
+    sentCount: sentCount,
+    skippedQuotaCount: skippedQuotaCount,
+    failedCount: failedCount,
+    quotaExhausted: quotaExhausted,
+    remainingEmailQuota: MailApp.getRemainingDailyQuota()
+  };
 }

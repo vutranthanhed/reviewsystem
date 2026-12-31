@@ -68,8 +68,32 @@
       if (sp.get("target") === "author" && sp.get("token")) return sp.get("token");
       return "";
     })(),
-    authorWorkspaceData: null
+    authorWorkspaceData: null,
+    bulkMail: createInitialBulkMailState()
   };
+
+  function createInitialBulkMailState() {
+    return {
+      checkedKeys: {},
+      activeCategories: {},
+      showAllRecipients: false,
+      search: "",
+      dedupeByEmail: false,
+      templateSelection: "",
+      subject: "",
+      body: "",
+      ccEmails: "",
+      ccCoAuthors: false,
+      ccBookTeam: false,
+      previewIdx: 0,
+      showConfirm: false,
+      isSending: false,
+      cancelRequested: false,
+      progress: null,
+      lastReport: null,
+      lastFocusedField: "bulkBody"
+    };
+  }
 
   function persistSnapshot() {
     try {
@@ -568,6 +592,27 @@
         state.manuscripts = res.manuscripts || [];
         state.loadedTabs.manuscripts = true;
       }
+    } else if (tab === "bulkMail") {
+      const jobs = [
+        window.LEVMS_API.call("listAbstracts", { bookCode: bookFilter }),
+        window.LEVMS_API.call("listManuscripts", { bookCode: bookFilter }),
+        window.LEVMS_API.call("getSystemHealth", {})
+      ];
+      if (!state.loadedTabs.templates) {
+        jobs.push(window.LEVMS_API.call("listEmailTemplates", {}));
+      }
+      const results = await Promise.all(jobs);
+      if (state.selectedBookCode === bookFilter) {
+        state.abstracts = results[0].abstracts || [];
+        state.manuscripts = results[1].manuscripts || [];
+        state.systemHealth = results[2];
+        state.loadedTabs.abstracts = true;
+        state.loadedTabs.manuscripts = true;
+      }
+      if (results[3]) {
+        state.templates = results[3].templates || [];
+        state.loadedTabs.templates = true;
+      }
     } else if (tab === "templates") {
       const res = await window.LEVMS_API.call("listEmailTemplates", {});
       state.templates = res.templates || [];
@@ -604,12 +649,19 @@
     state.users = [];
     state.auditLog = [];
     state.loadedTabs = { abstracts: false, manuscripts: false, templates: false, users: false, system: false };
+    state.bulkMail = createInitialBulkMailState();
     state.activeTab = "publicSubmit";
   }
 
   function isAdminOrLead() {
     if (!state.user) return false;
     return state.user.roles.indexOf("ADMIN") !== -1 || state.user.roles.indexOf("LEAD_EDITOR") !== -1;
+  }
+
+  function canBulkMail() {
+    if (!state.user) return false;
+    if (isAdminOrLead()) return true;
+    return (state.books || []).some(function (b) { return b.myBookRole === "LEAD_EDITOR"; });
   }
 
   function renderAll() {
@@ -649,6 +701,11 @@
       state.loadedTabs.abstracts = false;
       state.loadedTabs.manuscripts = false;
       state.loadedTabs.system = false;
+      state.bulkMail.checkedKeys = {};
+      state.bulkMail.activeCategories = {};
+      state.bulkMail.showConfirm = false;
+      state.bulkMail.lastReport = null;
+      state.bulkMail.previewIdx = 0;
       setSyncing(true);
       renderNavigation();
       try {
@@ -682,6 +739,9 @@
     } else {
       tabs.push({ id: "abstracts", label: "Abstracts & Screening", count: state.abstracts.length });
       tabs.push({ id: "manuscripts", label: "Manuscripts & Reviews", count: state.manuscripts.length });
+      if (canBulkMail()) {
+        tabs.push({ id: "bulkMail", label: "Bulk Mailing" });
+      }
       if (isAdminOrLead()) {
         tabs.push({ id: "booksRoles", label: "Books, Forms & Team" });
         tabs.push({ id: "templates", label: "Email Templates" });
@@ -704,7 +764,7 @@
         state.activeTab = nextTab;
         const seq = ++state.syncSeq;
 
-        if (state.user && ["abstracts", "manuscripts", "templates", "booksRoles", "system"].indexOf(nextTab) !== -1) {
+        if (state.user && ["abstracts", "manuscripts", "bulkMail", "templates", "booksRoles", "system"].indexOf(nextTab) !== -1) {
           state.isSyncing = true;
           renderAll();
           try {
@@ -773,6 +833,8 @@
       renderAbstractsView(main);
     } else if (state.activeTab === "manuscripts") {
       renderManuscriptsView(main);
+    } else if (state.activeTab === "bulkMail") {
+      renderBulkMailView(main);
     } else if (state.activeTab === "booksRoles") {
       renderBooksAndRolesView(main);
     } else if (state.activeTab === "templates") {
@@ -3187,6 +3249,1422 @@
         } catch (err) { toast(err.message, 6500); }
       });
     };
+  }
+
+  // ---- 6B. BULK MAILING WORKSPACE (TICKBOX FILTERING, LIVE PREVIEW & BATCHED SENDER) ----
+  const BULK_CATEGORY_GROUPS = [
+    {
+      id: "authors_abstract",
+      title: "Authors — Abstract Stage & Withdrawn",
+      items: [
+        { key: "ABS_NOT_REVIEWED", label: "Abstracts Not Reviewed", hint: "Pending screening (0 reviews)", tone: "amber" },
+        { key: "ABS_UNDER_TRIAGE", label: "Abstracts Under Triage", hint: "Co-editor screened, awaiting lead decision", tone: "blue" },
+        { key: "ABS_REJECTED", label: "Abstracts Rejected", hint: "Not invited for full chapter", tone: "red" },
+        { key: "WITHDRAWN", label: "Withdrawn", hint: "Authors / invitations withdrawn", tone: "slate" }
+      ]
+    },
+    {
+      id: "authors_manuscript",
+      title: "Authors — Full Manuscript Stage",
+      items: [
+        { key: "MS_AWAITING_UPLOAD", label: "Invited — Awaiting Upload", hint: "Invited chapters not yet uploaded", tone: "amber" },
+        { key: "MS_NOT_REVIEWED", label: "Manuscripts Not Reviewed", hint: "Uploaded, no peer review assigned yet", tone: "amber" },
+        { key: "MS_UNDER_REVIEW", label: "Under Peer Review", hint: "Assigned to reviewers, review in progress", tone: "blue" },
+        { key: "MS_REVIEWS_COMPLETED", label: "Peer Reviews Completed", hint: "Reviews done, awaiting editorial decision", tone: "green" },
+        { key: "MS_REVISION_REQUESTED", label: "Revision Requested", hint: "Waiting for author revised manuscript", tone: "amber" },
+        { key: "MS_ACCEPTED", label: "Accepted Chapters", hint: "Accepted for publication", tone: "green" },
+        { key: "MS_REJECTED", label: "Manuscripts Rejected", hint: "Rejected after peer review", tone: "red" }
+      ]
+    },
+    {
+      id: "reviewers",
+      title: "Peer Reviewers (Optional)",
+      items: [
+        { key: "REV_INVITED", label: "Invited — Awaiting Response", hint: "Reviewer has not responded yet", tone: "amber" },
+        { key: "REV_PENDING", label: "Accepted — Review Pending", hint: "Accepted invite, report not submitted", tone: "blue" },
+        { key: "REV_COMPLETED", label: "Review Completed", hint: "Submitted peer reviews (e.g., thank-you)", tone: "green" },
+        { key: "REV_CLOSED", label: "Declined / Withdrawn", hint: "Declined or withdrawn reviewer invites", tone: "slate" }
+      ]
+    }
+  ];
+
+  const BULK_STARTER_PRESETS = [
+    {
+      id: "STARTER_UPDATE",
+      label: "Starter: General Editorial Update",
+      subject: "[{{BOOK_CODE}}] Editorial Update: {{BOOK_TITLE}} ({{SUBMISSION_ID}})",
+      body: "Dear {{AUTHOR_NAME}},\n\nWe hope you are doing well. We are writing with an editorial update regarding \"{{CHAPTER_TITLE}}\" ({{SUBMISSION_ID}}) for \"{{BOOK_TITLE}}\".\n\n[Write your message here]\n\nEditorial Portal:\n{{PORTAL_URL}}\n\nWarm regards,\nEditorial Team — {{BOOK_TITLE}}"
+    },
+    {
+      id: "STARTER_UNREVIEWED",
+      label: "Starter: Screening / Review Status Update",
+      subject: "[{{BOOK_CODE}}] Status Update on Your Submission ({{SUBMISSION_ID}})",
+      body: "Dear {{AUTHOR_NAME}},\n\nThank you for your patience regarding \"{{CHAPTER_TITLE}}\" ({{SUBMISSION_ID}}) submitted to \"{{BOOK_TITLE}}\".\n\nYour submission is currently queued for editorial review (Status: {{STATUS}}). We will be in touch with formal feedback shortly.\n\nWarm regards,\nEditorial Team — {{BOOK_TITLE}}"
+    },
+    {
+      id: "STARTER_UPLOAD_REMINDER",
+      label: "Starter: Manuscript Upload Reminder (with One-Click Link)",
+      subject: "[{{BOOK_CODE}}] Reminder: Chapter Manuscript Due {{DEADLINE}} ({{SUBMISSION_ID}})",
+      body: "Dear {{AUTHOR_NAME}},\n\nWe hope your chapter drafting is progressing well. This is a friendly reminder regarding \"{{CHAPTER_TITLE}}\" ({{SUBMISSION_ID}}) for \"{{BOOK_TITLE}}\".\n\nTarget Submission Deadline: {{DEADLINE}}\n\nPlease use your direct one-click upload link below (no sign-in required):\n{{ACTION_URL}}\n\nPlease reply to this email if you need any clarification or a brief extension.\n\nWarm regards,\nEditorial Team — {{BOOK_TITLE}}"
+    },
+    {
+      id: "STARTER_ACCEPTED",
+      label: "Starter: Accepted Chapters — Next Steps",
+      subject: "[{{BOOK_CODE}}] Next Steps for Your Accepted Chapter ({{SUBMISSION_ID}})",
+      body: "Dear {{AUTHOR_NAME}},\n\nCongratulations once again on the acceptance of \"{{CHAPTER_TITLE}}\" ({{SUBMISSION_ID}}) for \"{{BOOK_TITLE}}\".\n\nWe are now preparing the volume for the next production stage. [Add formatting, copyediting, or timeline instructions here.]\n\nDirect Chapter Link:\n{{ACTION_URL}}\n\nWarm regards,\nEditorial Team — {{BOOK_TITLE}}"
+    },
+    {
+      id: "STARTER_WITHDRAWN",
+      label: "Starter: Follow-up for Withdrawn Submissions",
+      subject: "[{{BOOK_CODE}}] Follow-up Regarding {{BOOK_TITLE}} ({{SUBMISSION_ID}})",
+      body: "Dear {{AUTHOR_NAME}},\n\nWe are writing to follow up regarding \"{{CHAPTER_TITLE}}\" ({{SUBMISSION_ID}}) for \"{{BOOK_TITLE}}\".\n\n[Write your message here]\n\nThank you for your collegiality, and we hope to collaborate on future scholarly projects.\n\nWarm regards,\nEditorial Team — {{BOOK_TITLE}}"
+    },
+    {
+      id: "STARTER_REV_THANKYOU",
+      label: "Starter: Thank You to Peer Reviewers",
+      subject: "[{{BOOK_CODE}}] Thank You for Your Peer Review — {{BOOK_TITLE}}",
+      body: "Dear {{AUTHOR_NAME}},\n\nThank you very much for generously contributing your time and scholarly expertise to review \"{{CHAPTER_TITLE}}\" ({{SUBMISSION_ID}}) for \"{{BOOK_TITLE}}\".\n\nYour constructive feedback has been invaluable to the authors and editorial team.\n\nWith sincere appreciation,\nEditorial Team — {{BOOK_TITLE}}"
+    }
+  ];
+
+  function formatBulkStatusLabelJs(rawStatus) {
+    const s = String(rawStatus || "").trim().toUpperCase();
+    const map = {
+      ABSTRACT_SUBMITTED: "Abstract Not Reviewed (Pending)",
+      UNDER_TRIAGE: "Abstract Under Triage",
+      INVITED_FULL_CHAPTER: "Invited Full Chapter",
+      ABSTRACT_REJECTED: "Abstract Rejected",
+      AWAITING_MANUSCRIPT: "Invited — Awaiting Manuscript Upload",
+      MANUSCRIPT_SUBMITTED: "Manuscript Uploaded — Not Yet Reviewed",
+      REVISED_SUBMITTED: "Revised Manuscript Uploaded",
+      UNDER_REVIEW: "Under Peer Review",
+      REVIEWS_COMPLETED: "Reviews Completed",
+      REVISION_REQUESTED: "Revision Requested",
+      ACCEPTED: "Accepted",
+      REJECTED: "Rejected",
+      INVITATION_WITHDRAWN: "Withdrawn",
+      INVITED: "Reviewer Invited (Awaiting Response)",
+      ACCEPTED_INVITE: "Reviewer Accepted (Review Pending)",
+      COMPLETED: "Review Completed",
+      DECLINED_INVITE: "Reviewer Declined",
+      WITHDRAWN: "Withdrawn"
+    };
+    return map[s] || s.replace(/_/g, " ");
+  }
+
+  function buildBulkMailDirectory() {
+    const isAdmin = Boolean(state.user && state.user.roles.indexOf("ADMIN") !== -1);
+    const allowedBooks = {};
+    (state.books || []).forEach(function (b) {
+      if (isAdmin || b.myBookRole === "LEAD_EDITOR") {
+        allowedBooks[String(b.bookCode).toUpperCase()] = b;
+      }
+    });
+
+    const msByAbsId = {};
+    const msByBookSub = {};
+    const eligibleMs = [];
+    (state.manuscripts || []).forEach(function (m) {
+      const bCode = String(m.bookCode || "").toUpperCase();
+      if (!allowedBooks[bCode]) return;
+      eligibleMs.push(m);
+      if (m.abstractId) msByAbsId[m.abstractId] = m;
+      const bsKey = bCode + "::" + String(m.submissionId || "").toUpperCase();
+      if (!msByBookSub[bsKey]) msByBookSub[bsKey] = m;
+    });
+
+    // Deduplicate abstract rows sharing BookCode + SubmissionID (preferring decided / manuscript-linked record)
+    const absGroups = {};
+    const absOrder = [];
+    (state.abstracts || []).forEach(function (a, idx) {
+      const bCode = String(a.bookCode || "").toUpperCase();
+      if (!allowedBooks[bCode]) return;
+      const bsKey = bCode + "::" + String(a.submissionId || a.abstractId || idx).toUpperCase();
+      if (!absGroups[bsKey]) {
+        absGroups[bsKey] = [];
+        absOrder.push(bsKey);
+      }
+      absGroups[bsKey].push({ row: a, idx: idx });
+    });
+
+    const dedupedAbstracts = absOrder.map(function (k) {
+      const items = absGroups[k];
+      if (items.length === 1) return items[0].row;
+      items.sort(function (x, y) {
+        const score = function (a) {
+          let s = 0;
+          if (msByAbsId[a.abstractId]) s += 100;
+          if (a.leadDecision && String(a.leadDecision).toUpperCase() !== "PENDING") s += 40;
+          if (a.status && a.status !== "ABSTRACT_SUBMITTED") s += 20;
+          if ((a.coEditorReviews || []).length > 0) s += 10;
+          return s;
+        };
+        const diff = score(y.row) - score(x.row);
+        return diff !== 0 ? diff : (x.idx - y.idx);
+      });
+      return items[0].row;
+    });
+
+    const items = [];
+    const usedMsIds = {};
+
+    const classifyManuscriptStatus = function (msStatus) {
+      const st = String(msStatus || "").toUpperCase();
+      if (st === "AWAITING_MANUSCRIPT") return "MS_AWAITING_UPLOAD";
+      if (st === "MANUSCRIPT_SUBMITTED" || st === "REVISED_SUBMITTED") return "MS_NOT_REVIEWED";
+      if (st === "UNDER_REVIEW") return "MS_UNDER_REVIEW";
+      if (st === "REVIEWS_COMPLETED") return "MS_REVIEWS_COMPLETED";
+      if (st === "REVISION_REQUESTED") return "MS_REVISION_REQUESTED";
+      if (st === "ACCEPTED") return "MS_ACCEPTED";
+      if (st === "REJECTED") return "MS_REJECTED";
+      if (st === "INVITATION_WITHDRAWN") return "WITHDRAWN";
+      return "MS_AWAITING_UPLOAD";
+    };
+
+    dedupedAbstracts.forEach(function (abs) {
+      const bCode = String(abs.bookCode || "").toUpperCase();
+      const book = allowedBooks[bCode];
+      const bsKey = bCode + "::" + String(abs.submissionId || "").toUpperCase();
+      const ms = msByAbsId[abs.abstractId] || msByBookSub[bsKey] || null;
+      if (ms) usedMsIds[ms.manuscriptId] = true;
+
+      let categoryKey = "ABS_NOT_REVIEWED";
+      let statusRaw = abs.status || "ABSTRACT_SUBMITTED";
+      if (abs.status === "ABSTRACT_REJECTED") {
+        categoryKey = "ABS_REJECTED";
+        statusRaw = "ABSTRACT_REJECTED";
+      } else if ((ms && ms.status === "INVITATION_WITHDRAWN") || (!ms && abs.status === "INVITATION_WITHDRAWN")) {
+        categoryKey = "WITHDRAWN";
+        statusRaw = "INVITATION_WITHDRAWN";
+      } else if (ms) {
+        categoryKey = classifyManuscriptStatus(ms.status);
+        statusRaw = ms.status;
+      } else if (abs.status === "UNDER_TRIAGE") {
+        categoryKey = "ABS_UNDER_TRIAGE";
+      } else if (abs.status === "INVITED_FULL_CHAPTER") {
+        categoryKey = "MS_AWAITING_UPLOAD";
+      } else {
+        categoryKey = "ABS_NOT_REVIEWED";
+      }
+
+      const rawEmail = (ms && ms.correspondingEmail && ms.correspondingEmail.indexOf("@") !== -1)
+        ? ms.correspondingEmail
+        : (abs.correspondingEmail || "");
+      const cleanEmail = String(rawEmail).trim().toLowerCase();
+      const cleanName = abs.correspondingName || (ms && ms.correspondingName && ms.correspondingName !== "[Author View Only]" ? ms.correspondingName : "") || cleanEmail;
+      const coAuthors = abs.coAuthors || (ms ? ms.coAuthors : "") || "";
+      const deadline = (ms && ms.deadlineDate) || (book ? (ms ? book.manuscriptDeadline : book.abstractDeadline) : "") || "";
+      const canOneClick = Boolean(ms && ms.status !== "INVITATION_WITHDRAWN" && abs.status !== "ABSTRACT_REJECTED");
+
+      items.push({
+        recipientKey: "AUTH::" + bCode + "::" + (ms ? ms.manuscriptId : abs.abstractId),
+        recipientType: "AUTHOR",
+        categoryKey: categoryKey,
+        bookCode: bCode,
+        bookTitle: book ? book.title : bCode,
+        submissionId: (ms && ms.submissionId) || abs.submissionId || "",
+        abstractId: abs.abstractId || "",
+        manuscriptId: ms ? ms.manuscriptId : "",
+        reviewId: "",
+        name: cleanName,
+        email: cleanEmail,
+        hasValidEmail: cleanEmail.indexOf("@") !== -1,
+        coAuthors: coAuthors,
+        coAuthorEmails: extractEmailsJs(coAuthors),
+        chapterTitle: (ms && ms.chapterTitle) || abs.chapterTitle || "",
+        statusRaw: statusRaw,
+        statusLabel: formatBulkStatusLabelJs(statusRaw),
+        deadline: formatDateDisplay(deadline) || "TBA",
+        canOneClickLink: canOneClick
+      });
+    });
+
+    // Include any manuscripts that don't have a matching abstract row in the view
+    eligibleMs.forEach(function (ms) {
+      if (usedMsIds[ms.manuscriptId]) return;
+      const bCode = String(ms.bookCode || "").toUpperCase();
+      const book = allowedBooks[bCode];
+      const cleanEmail = (ms.correspondingEmail && ms.correspondingEmail.indexOf("@") !== -1)
+        ? String(ms.correspondingEmail).trim().toLowerCase()
+        : "";
+      const cleanName = (ms.correspondingName && ms.correspondingName !== "[Author View Only]")
+        ? ms.correspondingName
+        : (cleanEmail || "[Email Hidden - COI]");
+      items.push({
+        recipientKey: "AUTH::" + bCode + "::" + ms.manuscriptId,
+        recipientType: "AUTHOR",
+        categoryKey: classifyManuscriptStatus(ms.status),
+        bookCode: bCode,
+        bookTitle: book ? book.title : bCode,
+        submissionId: ms.submissionId || "",
+        abstractId: ms.abstractId || "",
+        manuscriptId: ms.manuscriptId,
+        reviewId: "",
+        name: cleanName,
+        email: cleanEmail,
+        hasValidEmail: cleanEmail.indexOf("@") !== -1,
+        coAuthors: ms.coAuthors || "",
+        coAuthorEmails: extractEmailsJs(ms.coAuthors || ""),
+        chapterTitle: ms.chapterTitle || "",
+        statusRaw: ms.status || "AWAITING_MANUSCRIPT",
+        statusLabel: formatBulkStatusLabelJs(ms.status),
+        deadline: formatDateDisplay(ms.deadlineDate || (book ? book.manuscriptDeadline : "")) || "TBA",
+        canOneClickLink: ms.status !== "INVITATION_WITHDRAWN"
+      });
+    });
+
+    // Peer Reviewers from eligible non-conflicted manuscripts
+    eligibleMs.forEach(function (ms) {
+      if (ms.hasConflict) return;
+      const bCode = String(ms.bookCode || "").toUpperCase();
+      const book = allowedBooks[bCode];
+      (ms.reviews || []).forEach(function (rev) {
+        const rSt = String(rev.status || "INVITED").toUpperCase();
+        let cat = "REV_INVITED";
+        if (rSt === "ACCEPTED_INVITE") cat = "REV_PENDING";
+        else if (rSt === "COMPLETED") cat = "REV_COMPLETED";
+        else if (rSt === "DECLINED_INVITE" || rSt === "WITHDRAWN") cat = "REV_CLOSED";
+
+        const cleanEmail = String(rev.reviewerEmail || "").trim().toLowerCase();
+        items.push({
+          recipientKey: "REV::" + bCode + "::" + rev.reviewId,
+          recipientType: "REVIEWER",
+          categoryKey: cat,
+          bookCode: bCode,
+          bookTitle: book ? book.title : bCode,
+          submissionId: ms.submissionId || "",
+          abstractId: "",
+          manuscriptId: ms.manuscriptId,
+          reviewId: rev.reviewId,
+          name: rev.reviewerName || cleanEmail,
+          email: cleanEmail,
+          hasValidEmail: cleanEmail.indexOf("@") !== -1,
+          coAuthors: "",
+          coAuthorEmails: [],
+          chapterTitle: ms.chapterTitle || "",
+          statusRaw: rSt,
+          statusLabel: formatBulkStatusLabelJs(rSt),
+          deadline: formatDateDisplay(rev.dueDate) || "TBA",
+          canOneClickLink: rSt === "INVITED" || rSt === "ACCEPTED_INVITE"
+        });
+      });
+    });
+
+    items.sort(function (a, b) {
+      if (a.recipientType !== b.recipientType) return a.recipientType === "AUTHOR" ? -1 : 1;
+      const bkCmp = naturalCompare(a.bookCode, b.bookCode);
+      if (bkCmp !== 0) return bkCmp;
+      return naturalCompare(a.submissionId, b.submissionId);
+    });
+
+    return items;
+  }
+
+  function resolveBulkRecipientCc(item, bm) {
+    const primary = String(item.email || "").trim().toLowerCase();
+    const pool = [];
+    if (bm.ccEmails) {
+      extractEmailsJs(bm.ccEmails).forEach(function (e) { pool.push(e); });
+    }
+    if (item.recipientType === "AUTHOR" && bm.ccCoAuthors && item.coAuthorEmails && item.coAuthorEmails.length) {
+      item.coAuthorEmails.forEach(function (e) { pool.push(e); });
+    }
+    if (bm.ccBookTeam) {
+      const bk = getBookByCode(item.bookCode);
+      if (bk) {
+        (bk.leadEditorEmails || []).forEach(function (e) { pool.push(String(e).trim().toLowerCase()); });
+        (bk.coEditorEmails || []).forEach(function (e) { pool.push(String(e).trim().toLowerCase()); });
+      }
+    }
+    return pool.filter(function (e, idx) {
+      return e && e !== primary && pool.indexOf(e) === idx;
+    });
+  }
+
+  function computeBulkSelectionSummary(directory, bm) {
+    const rawSelected = directory.filter(function (item) {
+      return Boolean(bm.checkedKeys[item.recipientKey]) && item.hasValidEmail;
+    });
+
+    const seenEmails = {};
+    let duplicateEmailRows = 0;
+    const dedupedList = [];
+    rawSelected.forEach(function (item) {
+      if (seenEmails[item.email]) {
+        duplicateEmailRows++;
+      } else {
+        seenEmails[item.email] = true;
+        dedupedList.push(item);
+      }
+    });
+
+    const effectiveTargets = bm.dedupeByEmail ? dedupedList : rawSelected;
+    let estimatedQuotaCost = 0;
+    let totalCcCount = 0;
+    effectiveTargets.forEach(function (item) {
+      const ccList = resolveBulkRecipientCc(item, bm);
+      totalCcCount += ccList.length;
+      estimatedQuotaCost += 1 + ccList.length;
+    });
+
+    return {
+      rawSelected: rawSelected,
+      effectiveTargets: effectiveTargets,
+      uniqueEmailCount: Object.keys(seenEmails).length,
+      duplicateEmailRows: duplicateEmailRows,
+      totalCcCount: totalCcCount,
+      estimatedQuotaCost: estimatedQuotaCost
+    };
+  }
+
+  function getVisibleBulkRecipients(directory, bm) {
+    const activeCatKeys = Object.keys(bm.activeCategories).filter(function (k) { return Boolean(bm.activeCategories[k]); });
+    const q = (bm.search || "").toLowerCase().trim();
+
+    return directory.filter(function (item) {
+      if (!bm.showAllRecipients && activeCatKeys.length > 0) {
+        if (!bm.activeCategories[item.categoryKey] && !bm.checkedKeys[item.recipientKey]) return false;
+      } else if (!bm.showAllRecipients && activeCatKeys.length === 0) {
+        // Show manually checked items if any, otherwise prompt user to tick a category or "Show all"
+        if (!bm.checkedKeys[item.recipientKey]) return false;
+      }
+      if (!q) return true;
+      const hay = [item.submissionId, item.bookCode, item.name, item.email, item.chapterTitle, item.statusLabel, item.recipientType].join(" ").toLowerCase();
+      return hay.indexOf(q) !== -1;
+    });
+  }
+
+  function renderBulkMailView(container) {
+    const bm = state.bulkMail;
+    const directory = buildBulkMailDirectory();
+
+    // Prune any checkedKeys no longer in current directory
+    const validKeySet = {};
+    directory.forEach(function (item) { validKeySet[item.recipientKey] = true; });
+    Object.keys(bm.checkedKeys).forEach(function (k) {
+      if (!validKeySet[k]) delete bm.checkedKeys[k];
+    });
+
+    const byCat = {};
+    directory.forEach(function (item) {
+      if (!byCat[item.categoryKey]) byCat[item.categoryKey] = [];
+      byCat[item.categoryKey].push(item);
+    });
+
+    const dupInfo = detectClientDuplicateSet(state.abstracts);
+    const dupBannerHtml = (dupInfo.extraRows > 0 && isAdminOrLead())
+      ? [
+          '<div class="alert-warning-bar">',
+          '  <div><strong>Duplicate Abstract Rows Detected (' + dupInfo.extraRows + '):</strong> Bulk Mailing automatically deduplicates by Submission ID so invited authors are not emailed as unreviewed. You can also clean those extra rows permanently.</div>',
+          '  <button type="button" class="btn btn-sm" id="bulkOpenDupBtn">Review Duplicates</button>',
+          '</div>'
+        ].join("")
+      : "";
+
+    const activeVolLabel = state.selectedBookCode
+      ? ("Volume: " + esc(state.selectedBookCode))
+      : "All Accessible Volumes";
+    const quotaRemaining = state.systemHealth ? Number(state.systemHealth.remainingEmailQuota || 0) : 0;
+
+    // Build Category Tickbox Grid
+    const catGridHtml = '<div class="bulk-cat-grid">' + BULK_CATEGORY_GROUPS.map(function (grp) {
+      const grpItemsHtml = grp.items.map(function (cat) {
+        const list = (byCat[cat.key] || []).filter(function (x) { return x.hasValidEmail; });
+        const total = list.length;
+        const checkedInCat = list.filter(function (x) { return Boolean(bm.checkedKeys[x.recipientKey]); }).length;
+        const allChecked = total > 0 && checkedInCat === total;
+        const partial = checkedInCat > 0 && checkedInCat < total;
+        const itemCls = "bulk-cat-item" + (allChecked ? " is-checked" : (partial ? " is-partial" : "")) + (total === 0 ? " is-empty" : "");
+        const countLabel = partial ? (checkedInCat + "/" + total) : String(total);
+        return [
+          '<label class="' + itemCls + '" data-bulk-cat-label="' + cat.key + '">',
+          '  <span class="bulk-cat-left">',
+          '    <input type="checkbox" data-bulk-cat="' + cat.key + '"' + (allChecked ? ' checked' : '') + (total === 0 ? ' disabled' : '') + '>',
+          '    <span class="bulk-cat-text">',
+          '      <span class="bulk-cat-name">' + esc(cat.label) + '</span>',
+          '      <span class="bulk-cat-hint">' + esc(cat.hint) + '</span>',
+          '    </span>',
+          '  </span>',
+          '  <span class="bulk-cat-count tone-' + cat.tone + '" data-bulk-cat-count="' + cat.key + '">' + esc(countLabel) + '</span>',
+          '</label>'
+        ].join("");
+      }).join("");
+
+      return [
+        '<div class="bulk-cat-group">',
+        '  <div class="bulk-cat-group-head">',
+        '    <span class="bulk-cat-group-title">' + esc(grp.title) + '</span>',
+        '    <span class="flex-row" style="gap:0.45rem;">',
+        '      <button type="button" class="bulk-link-btn" data-bulk-grp-all="' + grp.id + '">Tick all</button>',
+        '      <span class="muted" style="font-size:0.7rem;">&middot;</span>',
+        '      <button type="button" class="bulk-link-btn" data-bulk-grp-none="' + grp.id + '">Clear</button>',
+        '    </span>',
+        '  </div>',
+        grpItemsHtml,
+        '</div>'
+      ].join("");
+    }).join("") + '</div>';
+
+    // Template Dropdown Options (Starters + Saved Sheet Templates)
+    const tplOptionsHtml = [
+      '<option value="">-- Choose a starter or saved template --</option>',
+      '<optgroup label="Quick Starters">',
+      BULK_STARTER_PRESETS.map(function (p) {
+        return '<option value="PRESET::' + esc(p.id) + '"' + (bm.templateSelection === ("PRESET::" + p.id) ? " selected" : "") + '>' + esc(p.label) + '</option>';
+      }).join(""),
+      '</optgroup>',
+      state.templates.length > 0
+        ? '<optgroup label="Saved Email Templates">' + state.templates.map(function (t, idx) {
+            const val = "TPL::" + idx;
+            return '<option value="' + val + '"' + (bm.templateSelection === val ? " selected" : "") + '>' + esc(t.templateKey + " [" + t.bookCode + "]") + '</option>';
+          }).join("") + '</optgroup>'
+        : ''
+    ].join("");
+
+    const placeholders = [
+      "{{AUTHOR_NAME}}", "{{BOOK_TITLE}}", "{{BOOK_CODE}}", "{{SUBMISSION_ID}}",
+      "{{CHAPTER_TITLE}}", "{{STATUS}}", "{{DEADLINE}}", "{{ACTION_URL}}", "{{PORTAL_URL}}"
+    ];
+    const chipsHtml = placeholders.map(function (p) {
+      return '<button type="button" class="chip-btn" data-bulk-ph="' + esc(p) + '">' + esc(p) + '</button>';
+    }).join("");
+
+    container.innerHTML = [
+      '<div class="panel">',
+      '  <div class="panel-header">',
+      '    <div>',
+      '      <h2 class="panel-title">Bulk Mailing &mdash; Step 1: Choose Recipients</h2>',
+      '      <div class="muted" style="font-size:0.82rem;margin-top:0.15rem;">Tick any combination of author or reviewer status groups below, then fine-tune individual recipients in the checklist.</div>',
+      '    </div>',
+      '    <div class="flex-row">',
+      '      <span class="badge badge-blue">' + activeVolLabel + '</span>',
+      '      <span class="badge badge-inverted" id="bulkHeaderSelBadge">0 Selected</span>',
+      '      <button type="button" class="btn btn-sm" id="bulkRefreshBtn">Refresh List</button>',
+      '    </div>',
+      '  </div>',
+      '  <div class="panel-body">',
+      dupBannerHtml,
+      '    <div class="bulk-preset-bar">',
+      '      <span class="bulk-preset-label">Quick Tick:</span>',
+      '      <button type="button" class="btn btn-sm" data-bulk-preset="NOT_REVIEWED">Not Reviewed (Abstracts + Manuscripts)</button>',
+      '      <button type="button" class="btn btn-sm" data-bulk-preset="AWAITING_ACTION">Awaiting Upload / Revision</button>',
+      '      <button type="button" class="btn btn-sm" data-bulk-preset="ACCEPTED">Accepted Chapters</button>',
+      '      <button type="button" class="btn btn-sm" data-bulk-preset="WITHDRAWN">Withdrawn</button>',
+      '      <button type="button" class="btn btn-sm" data-bulk-preset="ALL_AUTHORS">All Authors</button>',
+      '      <button type="button" class="btn btn-sm" data-bulk-preset="PENDING_REVIEWERS">Pending Reviewers</button>',
+      '      <button type="button" class="btn btn-sm" data-bulk-preset="CLEAR_ALL">Clear All</button>',
+      '    </div>',
+      catGridHtml,
+      '    <div class="filter-bar">',
+      '      <input type="search" id="bulkSearchInput" placeholder="Filter checklist by ID, author/reviewer name, email, title, or status..." value="' + esc(bm.search || "") + '">',
+      '      <div class="flex-row">',
+      '        <label style="display:inline-flex;align-items:center;gap:0.35rem;cursor:pointer;font-size:0.82rem;margin:0;">',
+      '          <input type="checkbox" id="bulkShowAllChk"' + (bm.showAllRecipients ? ' checked' : '') + ' style="width:auto;margin:0;"> Show all recipients (' + directory.length + ')',
+      '        </label>',
+      '        <button type="button" class="btn btn-sm" id="bulkTickShownBtn">Tick Shown</button>',
+      '        <button type="button" class="btn btn-sm" id="bulkUntickShownBtn">Untick Shown</button>',
+      '        <span class="muted" id="bulkListSummary"></span>',
+      '      </div>',
+      '    </div>',
+      '    <div class="table-wrap bulk-recipient-wrap">',
+      '      <table class="data-table">',
+      '        <thead><tr>',
+      '          <th class="bulk-checkbox-cell"><input type="checkbox" id="bulkMasterChk" title="Tick / untick all shown"></th>',
+      '          <th>ID / Role</th>',
+      '          <th>Recipient</th>',
+      '          <th>Chapter Title</th>',
+      '          <th>Current Status</th>',
+      '        </tr></thead>',
+      '        <tbody id="bulkRecipientTbody"></tbody>',
+      '      </table>',
+      '    </div>',
+      '  </div>',
+      '</div>',
+
+      '<div class="panel">',
+      '  <div class="panel-header">',
+      '    <h2 class="panel-title">Step 2: Compose, Preview &amp; Send</h2>',
+      '    <span class="badge">Gmail Quota Remaining: <strong id="bulkQuotaHeaderVal" style="margin-left:0.25rem;">' + esc(quotaRemaining) + '</strong>/day</span>',
+      '  </div>',
+      '  <div class="panel-body">',
+      '    <div class="tpl-split">',
+      '      <div>',
+      '        <div class="field">',
+      '          <label>Load Starter or Saved Template (Optional)</label>',
+      '          <div class="flex-row">',
+      '            <select id="bulkTplSelect" style="flex:1;">' + tplOptionsHtml + '</select>',
+      '            <button type="button" class="btn" id="bulkApplyTplBtn">Apply Template</button>',
+      '          </div>',
+      '        </div>',
+      '        <div class="field"><label>Email Subject</label><input type="text" id="bulkSubject" placeholder="[{{BOOK_CODE}}] Editorial Update: {{BOOK_TITLE}}" value="' + esc(bm.subject || "") + '"></div>',
+      '        <div class="field"><label>Click a placeholder chip to insert into Subject or Message Body:</label><div class="chip-bar">' + chipsHtml + '</div></div>',
+      '        <div class="field"><label>Message Body</label><textarea id="bulkBody" rows="11" placeholder="Dear {{AUTHOR_NAME}},\n\nWrite your message here...">' + esc(bm.body || "") + '</textarea></div>',
+      '        <div class="subcard" style="padding:0.75rem 0.9rem;margin-bottom:0.85rem;">',
+      '          <div style="margin-bottom:0.55rem;">',
+      '            <label style="display:inline-flex;align-items:center;gap:0.4rem;cursor:pointer;font-size:0.83rem;font-weight:600;margin:0;">',
+      '              <input type="checkbox" id="bulkDedupeEmailChk"' + (bm.dedupeByEmail ? ' checked' : '') + ' style="width:auto;margin:0;">',
+      '              Send at most 1 email per unique email address',
+      '            </label>',
+      '            <div class="muted" id="bulkDedupeHint" style="font-size:0.77rem;margin-top:0.15rem;"></div>',
+      '          </div>',
+      '          <div style="border-top:1px solid #e2e8f0;padding-top:0.55rem;">',
+      '            <label style="display:block;font-size:0.82rem;font-weight:600;margin-bottom:0.3rem;">CC / Copy Additional Recipients (Optional &mdash; each CC uses 1 Gmail quota)</label>',
+      '            <input type="text" id="bulkCcEmails" placeholder="coeditor@uni.edu, assistant@uni.edu (comma or semicolon separated)" value="' + esc(bm.ccEmails || "") + '">',
+      '            <div class="flex-row" style="margin-top:0.45rem;gap:1rem;font-size:0.81rem;">',
+      '              <label style="display:inline-flex;align-items:center;gap:0.35rem;cursor:pointer;margin:0;"><input type="checkbox" id="bulkCcCoAuthors"' + (bm.ccCoAuthors ? ' checked' : '') + ' style="width:auto;margin:0;"> Auto-CC listed Co-Author email(s)</label>',
+      '              <label style="display:inline-flex;align-items:center;gap:0.35rem;cursor:pointer;margin:0;"><input type="checkbox" id="bulkCcBookTeam"' + (bm.ccBookTeam ? ' checked' : '') + ' style="width:auto;margin:0;"> Auto-CC Volume Editors (Lead &amp; Co-Editors)</label>',
+      '            </div>',
+      '          </div>',
+      '        </div>',
+      '        <div class="bulk-quota-strip" id="bulkQuotaStrip"></div>',
+      '        <div class="flex-row">',
+      '          <button type="button" class="btn btn-primary" id="bulkReviewSendBtn">Review &amp; Send</button>',
+      '          <button type="button" class="btn" id="bulkTestEmailBtn">Send Test Email to Myself (' + esc(state.user.email) + ')</button>',
+      '        </div>',
+      '        <div id="bulkConfirmSlot"></div>',
+      '        <div id="bulkProgressSlot"></div>',
+      '        <div id="bulkReportSlot"></div>',
+      '      </div>',
+      '      <div>',
+      '        <div class="subcard" style="margin-bottom:0;">',
+      '          <div class="flex-row" style="justify-content:space-between;">',
+      '            <strong>Live Per-Recipient Email Preview</strong>',
+      '            <span class="muted" id="bulkPreviewCountLabel" style="font-size:0.78rem;"></span>',
+      '          </div>',
+      '          <div class="bulk-preview-nav" id="bulkPreviewNav"></div>',
+      '          <div class="email-preview-frame" id="bulkLivePreviewFrame"></div>',
+      '          <div id="bulkActionUrlNote" style="margin-top:0.65rem;"></div>',
+      '        </div>',
+      '      </div>',
+      '    </div>',
+      '  </div>',
+      '</div>'
+    ].join("\n");
+
+    // ---- In-Place Dynamic Updaters (Zero Focus Loss) ----
+    const syncCategoryCheckboxes = function () {
+      BULK_CATEGORY_GROUPS.forEach(function (grp) {
+        grp.items.forEach(function (cat) {
+          const list = (byCat[cat.key] || []).filter(function (x) { return x.hasValidEmail; });
+          const total = list.length;
+          const checkedCount = list.filter(function (x) { return Boolean(bm.checkedKeys[x.recipientKey]); }).length;
+          const cb = container.querySelector('input[data-bulk-cat="' + cat.key + '"]');
+          const lbl = container.querySelector('[data-bulk-cat-label="' + cat.key + '"]');
+          const cnt = container.querySelector('[data-bulk-cat-count="' + cat.key + '"]');
+          if (cb) {
+            cb.checked = total > 0 && checkedCount === total;
+            cb.indeterminate = checkedCount > 0 && checkedCount < total;
+          }
+          if (lbl) {
+            lbl.classList.toggle("is-checked", total > 0 && checkedCount === total);
+            lbl.classList.toggle("is-partial", checkedCount > 0 && checkedCount < total);
+          }
+          if (cnt) {
+            cnt.textContent = (checkedCount > 0 && checkedCount < total) ? (checkedCount + "/" + total) : String(total);
+          }
+        });
+      });
+    };
+
+    const renderRecipientTable = function () {
+      const tbody = document.getElementById("bulkRecipientTbody");
+      const masterChk = document.getElementById("bulkMasterChk");
+      const summaryEl = document.getElementById("bulkListSummary");
+      if (!tbody) return;
+
+      const visible = getVisibleBulkRecipients(directory, bm);
+      const validVisible = visible.filter(function (x) { return x.hasValidEmail; });
+      const checkedVisible = validVisible.filter(function (x) { return Boolean(bm.checkedKeys[x.recipientKey]); });
+
+      if (masterChk) {
+        masterChk.disabled = validVisible.length === 0;
+        masterChk.checked = validVisible.length > 0 && checkedVisible.length === validVisible.length;
+        masterChk.indeterminate = checkedVisible.length > 0 && checkedVisible.length < validVisible.length;
+      }
+
+      const selInfo = computeBulkSelectionSummary(directory, bm);
+      const headerBadge = document.getElementById("bulkHeaderSelBadge");
+      if (headerBadge) {
+        headerBadge.textContent = selInfo.effectiveTargets.length + " Selected";
+      }
+      if (summaryEl) {
+        summaryEl.textContent = "Showing " + visible.length + " · Selected " + selInfo.effectiveTargets.length + " (" + selInfo.uniqueEmailCount + " unique email" + (selInfo.uniqueEmailCount === 1 ? "" : "s") + ")";
+      }
+
+      if (visible.length === 0) {
+        const msg = directory.length === 0
+          ? "No submissions or reviewers found in the currently selected volume."
+          : (bm.search
+              ? "No recipients match your search filter."
+              : "Tick one or more status boxes above — or check \"Show all recipients\" to hand-pick individuals.");
+        tbody.innerHTML = '<tr><td colspan="5" class="muted" style="text-align:center;padding:1.25rem;">' + esc(msg) + '</td></tr>';
+        return;
+      }
+
+      tbody.innerHTML = visible.map(function (item) {
+        const isChecked = Boolean(bm.checkedKeys[item.recipientKey]) && item.hasValidEmail;
+        const roleBadge = item.recipientType === "REVIEWER"
+          ? '<span class="badge badge-outline">Reviewer</span>'
+          : '<span class="badge badge-blue">Author</span>';
+        const coHint = (item.recipientType === "AUTHOR" && item.coAuthorEmails.length > 0)
+          ? '<br><span class="muted" style="font-size:0.74rem;">+' + item.coAuthorEmails.length + ' co-author email(s)</span>'
+          : '';
+        const emailCell = item.hasValidEmail
+          ? '<span class="mono muted">' + esc(item.email) + '</span>'
+          : '<span class="badge badge-red">No valid email</span>';
+        return [
+          '<tr class="' + (isChecked ? 'bulk-row-checked' : '') + '">',
+          '  <td class="bulk-checkbox-cell"><input type="checkbox" data-bulk-row="' + esc(item.recipientKey) + '"' + (isChecked ? ' checked' : '') + (!item.hasValidEmail || bm.isSending ? ' disabled' : '') + '></td>',
+          '  <td class="mono"><strong>' + esc(item.submissionId || "—") + '</strong><br><span class="muted">' + esc(item.bookCode) + '</span> ' + roleBadge + '</td>',
+          '  <td><strong>' + esc(item.name) + '</strong><br>' + emailCell + coHint + '</td>',
+          '  <td>' + esc(item.chapterTitle || "—") + '</td>',
+          '  <td>' + statusBadge(item.statusRaw) + '</td>',
+          '</tr>'
+        ].join("");
+      }).join("");
+
+      Array.from(tbody.querySelectorAll("input[data-bulk-row]")).forEach(function (cb) {
+        cb.onchange = function () {
+          const key = cb.getAttribute("data-bulk-row");
+          if (cb.checked) bm.checkedKeys[key] = true;
+          else delete bm.checkedKeys[key];
+          bm.showConfirm = false;
+          syncCategoryCheckboxes();
+          renderRecipientTable();
+          updateComposeMetaAndPreview();
+        };
+      });
+    };
+
+    const renderConfirmBox = function (selInfo) {
+      const slot = document.getElementById("bulkConfirmSlot");
+      if (!slot) return;
+      if (!bm.showConfirm || bm.isSending) {
+        slot.innerHTML = "";
+        return;
+      }
+
+      const targets = selInfo.effectiveTargets;
+      const quotaNow = state.systemHealth ? Number(state.systemHealth.remainingEmailQuota || 0) : 0;
+      const overQuota = selInfo.estimatedQuotaCost > quotaNow;
+
+      // Summarize breakdown by category
+      const catCounts = {};
+      const catLabels = {};
+      BULK_CATEGORY_GROUPS.forEach(function (g) {
+        g.items.forEach(function (c) { catLabels[c.key] = c.label; });
+      });
+      targets.forEach(function (t) {
+        catCounts[t.categoryKey] = (catCounts[t.categoryKey] || 0) + 1;
+      });
+      const breakdownHtml = Object.keys(catCounts).map(function (k) {
+        return '<span class="badge" style="margin:0.15rem 0.25rem 0.15rem 0;">' + esc(catLabels[k] || k) + ': ' + catCounts[k] + '</span>';
+      }).join("");
+
+      slot.innerHTML = [
+        '<div class="confirm-box">',
+        '  <strong>Confirm Bulk Mailing</strong>',
+        '  <div style="margin-top:0.35rem;">You are about to send <strong>' + targets.length + ' personalized email(s)</strong> (estimated Gmail quota cost: <strong>' + selInfo.estimatedQuotaCost + '</strong> including ' + selInfo.totalCcCount + ' CC recipient(s)).</div>',
+        '  <div style="margin-top:0.35rem;">' + breakdownHtml + '</div>',
+        overQuota
+          ? '  <div style="margin-top:0.45rem;color:#991b1b;font-weight:600;">Quota Notice: Estimated recipients (' + selInfo.estimatedQuotaCost + ') exceed remaining daily Gmail quota (' + quotaNow + '). Emails will stop safely when quota reaches 0 and any unsent recipients will be listed for retry.</div>'
+          : '',
+        '  <div class="flex-row mt-1">',
+        '    <button type="button" class="btn btn-primary" id="bulkConfirmSendNowBtn">Confirm &amp; Send ' + targets.length + ' Email(s) Now</button>',
+        '    <button type="button" class="btn" id="bulkCancelConfirmBtn">Cancel</button>',
+        '  </div>',
+        '</div>'
+      ].join("");
+
+      document.getElementById("bulkCancelConfirmBtn").onclick = function () {
+        bm.showConfirm = false;
+        renderConfirmBox(selInfo);
+      };
+      document.getElementById("bulkConfirmSendNowBtn").onclick = function () {
+        executeBulkSend(targets);
+      };
+    };
+
+    const renderProgressAndReport = function () {
+      const progSlot = document.getElementById("bulkProgressSlot");
+      const repSlot = document.getElementById("bulkReportSlot");
+      if (progSlot) {
+        if (bm.isSending && bm.progress) {
+          const pct = bm.progress.total > 0 ? Math.round((bm.progress.done / bm.progress.total) * 100) : 0;
+          progSlot.innerHTML = [
+            '<div class="bulk-progress-box">',
+            '  <div class="flex-row" style="justify-content:space-between;">',
+            '    <strong><span class="inline-spinner"></span>Sending Batch ' + bm.progress.batchIndex + ' of ' + bm.progress.batchTotal + ' (' + bm.progress.done + ' / ' + bm.progress.total + ' processed)</strong>',
+            '    <button type="button" class="btn btn-sm btn-danger" id="bulkStopSendBtn"' + (bm.cancelRequested ? ' disabled' : '') + '>' + (bm.cancelRequested ? 'Stopping after batch...' : 'Stop After Current Batch') + '</button>',
+            '  </div>',
+            '  <div class="quota-bar-track"><div class="quota-bar-fill" style="width:' + pct + '%;"></div></div>',
+            '  <div class="muted" style="font-size:0.78rem;">Please keep this tab open until sending completes.</div>',
+            '</div>'
+          ].join("");
+          const stopBtn = document.getElementById("bulkStopSendBtn");
+          if (stopBtn) {
+            stopBtn.onclick = function () {
+              bm.cancelRequested = true;
+              renderProgressAndReport();
+            };
+          }
+        } else {
+          progSlot.innerHTML = "";
+        }
+      }
+
+      if (repSlot) {
+        if (!bm.isSending && bm.lastReport) {
+          const r = bm.lastReport;
+          const unsentItems = (r.results || []).filter(function (x) { return x.status !== "SENT"; });
+          const rowsHtml = (r.results || []).map(function (item) {
+            let stBadge = '<span class="badge badge-green">SENT</span>';
+            if (item.status === "SKIPPED_QUOTA") stBadge = '<span class="badge badge-amber">QUOTA SKIPPED</span>';
+            else if (item.status === "NOT_SENT_CANCELLED") stBadge = '<span class="badge">STOPPED</span>';
+            else if (item.status !== "SENT") stBadge = '<span class="badge badge-red">FAILED</span>';
+            const detail = item.error || item.warning || (item.ccSent ? ("CC: " + item.ccSent) : "Delivered");
+            return [
+              '<tr>',
+              '  <td class="mono">' + esc(item.submissionId || "—") + '</td>',
+              '  <td>' + esc(item.name || "") + '<br><span class="mono muted">' + esc(item.email || "") + '</span></td>',
+              '  <td>' + stBadge + '</td>',
+              '  <td class="muted" style="font-size:0.78rem;">' + esc(detail) + '</td>',
+              '</tr>'
+            ].join("");
+          }).join("");
+
+          repSlot.innerHTML = [
+            '<div class="subcard mt-1" style="margin-bottom:0;">',
+            '  <div class="flex-row" style="justify-content:space-between;">',
+            '    <strong>Last Bulk Mailing Report (' + esc(formatShortDateTime(r.completedAt)) + ')</strong>',
+            '    <div class="flex-row">',
+            '      <span class="badge badge-green">Sent: ' + r.sentCount + '</span>',
+            r.skippedQuotaCount > 0 ? '      <span class="badge badge-amber">Quota Skipped: ' + r.skippedQuotaCount + '</span>' : '',
+            r.failedCount > 0 ? '      <span class="badge badge-red">Failed: ' + r.failedCount + '</span>' : '',
+            '    </div>',
+            '  </div>',
+            '  <div class="flex-row mt-1">',
+            unsentItems.length > 0
+              ? '    <button type="button" class="btn btn-sm btn-primary" id="bulkKeepUnsentBtn">Keep Only Unsent Selected (' + unsentItems.length + ')</button>'
+              : '',
+            '    <button type="button" class="btn btn-sm" id="bulkCopyReportBtn">Copy Delivery Report</button>',
+            '    <button type="button" class="btn btn-sm" id="bulkClearReportBtn">Dismiss</button>',
+            '  </div>',
+            '  <div class="table-wrap bulk-report-wrap">',
+            '    <table class="data-table"><thead><tr><th>ID</th><th>Recipient</th><th>Result</th><th>Details</th></tr></thead><tbody>' + rowsHtml + '</tbody></table>',
+            '  </div>',
+            '</div>'
+          ].join("");
+
+          const keepBtn = document.getElementById("bulkKeepUnsentBtn");
+          if (keepBtn) {
+            keepBtn.onclick = function () {
+              const unsentSet = {};
+              unsentItems.forEach(function (u) { if (u.recipientKey) unsentSet[u.recipientKey] = true; });
+              bm.checkedKeys = unsentSet;
+              bm.activeCategories = {};
+              bm.showConfirm = false;
+              syncCategoryCheckboxes();
+              renderRecipientTable();
+              updateComposeMetaAndPreview();
+              toast("Kept only the " + unsentItems.length + " unsent recipient(s) selected.");
+            };
+          }
+          const copyBtn = document.getElementById("bulkCopyReportBtn");
+          if (copyBtn) {
+            copyBtn.onclick = function () {
+              const lines = [
+                "LEVMS Bulk Mailing Report — " + formatShortDateTime(r.completedAt),
+                "Subject: " + r.subject,
+                "Sent: " + r.sentCount + " | Quota Skipped: " + r.skippedQuotaCount + " | Failed: " + r.failedCount,
+                ""
+              ].concat((r.results || []).map(function (x) {
+                return [x.status, x.bookCode || "", x.submissionId || "", x.name || "", x.email || "", x.error || x.warning || ""].join("\t");
+              }));
+              copyToClipboard(lines.join("\n"), "Copied delivery report to clipboard.");
+            };
+          }
+          const clearRepBtn = document.getElementById("bulkClearReportBtn");
+          if (clearRepBtn) {
+            clearRepBtn.onclick = function () {
+              bm.lastReport = null;
+              renderProgressAndReport();
+            };
+          }
+        } else {
+          repSlot.innerHTML = "";
+        }
+      }
+    };
+
+    const updateComposeMetaAndPreview = function () {
+      const selInfo = computeBulkSelectionSummary(directory, bm);
+      const targets = selInfo.effectiveTargets;
+      const quotaNow = state.systemHealth ? Number(state.systemHealth.remainingEmailQuota || 0) : 0;
+
+      const qHeaderEl = document.getElementById("bulkQuotaHeaderVal");
+      if (qHeaderEl) qHeaderEl.textContent = String(quotaNow);
+
+      const dedupeHint = document.getElementById("bulkDedupeHint");
+      if (dedupeHint) {
+        if (selInfo.duplicateEmailRows > 0) {
+          dedupeHint.textContent = bm.dedupeByEmail
+            ? ("Collapsed " + selInfo.duplicateEmailRows + " extra row(s) sharing an email address — sending 1 email per unique person.")
+            : ("Note: " + selInfo.duplicateEmailRows + " selected row(s) share an email address with another selected row. Tick above to email each address only once.");
+        } else {
+          dedupeHint.textContent = "Useful for volume-wide announcements when an author has multiple chapters.";
+        }
+      }
+
+      const quotaStrip = document.getElementById("bulkQuotaStrip");
+      if (quotaStrip) {
+        const overQuota = selInfo.estimatedQuotaCost > quotaNow;
+        quotaStrip.className = "bulk-quota-strip" + (overQuota ? " is-warn" : "");
+        quotaStrip.innerHTML = [
+          '<span><strong>' + targets.length + '</strong> email(s) to send' + (selInfo.totalCcCount > 0 ? (' + <strong>' + selInfo.totalCcCount + '</strong> CC') : '') + '</span>',
+          '<span>Estimated Quota Use: <strong>' + selInfo.estimatedQuotaCost + '</strong> / ' + quotaNow + ' remaining today' + (overQuota ? ' (Exceeds daily quota)' : '') + '</span>'
+        ].join("");
+      }
+
+      const sendBtn = document.getElementById("bulkReviewSendBtn");
+      if (sendBtn) {
+        const ready = targets.length > 0 && bm.subject.trim() !== "" && bm.body.trim() !== "" && !bm.isSending;
+        sendBtn.disabled = !ready;
+        sendBtn.textContent = targets.length > 0
+          ? ("Review & Send to " + targets.length + " Recipient" + (targets.length === 1 ? "" : "s"))
+          : "Select Recipients to Send";
+      }
+
+      const testBtn = document.getElementById("bulkTestEmailBtn");
+      if (testBtn) {
+        testBtn.disabled = bm.subject.trim() === "" || bm.body.trim() === "" || bm.isSending;
+      }
+
+      // Live Per-Recipient Preview
+      const previewCountEl = document.getElementById("bulkPreviewCountLabel");
+      const previewNavEl = document.getElementById("bulkPreviewNav");
+      const previewFrameEl = document.getElementById("bulkLivePreviewFrame");
+      const actionNoteEl = document.getElementById("bulkActionUrlNote");
+
+      if (bm.previewIdx >= targets.length) bm.previewIdx = 0;
+      if (bm.previewIdx < 0) bm.previewIdx = 0;
+
+      const sampleItem = targets[bm.previewIdx] || directory[0] || {
+        recipientType: "AUTHOR",
+        bookCode: state.selectedBookCode || (state.books[0] ? state.books[0].bookCode : "VOL"),
+        bookTitle: (getBookByCode(state.selectedBookCode) || state.books[0] || { title: "Sample Edited Volume" }).title,
+        submissionId: "SUB-01",
+        name: "Dr. Sample Author",
+        email: "author@university.edu",
+        coAuthorEmails: [],
+        chapterTitle: "Sample Chapter Title",
+        statusLabel: "Accepted",
+        deadline: "28/02/2027",
+        canOneClickLink: true
+      };
+
+      const usingSampleFallback = targets.length === 0;
+      if (previewCountEl) {
+        previewCountEl.textContent = usingSampleFallback
+          ? "Sample preview (no recipients ticked yet)"
+          : ("Recipient " + (bm.previewIdx + 1) + " of " + targets.length);
+      }
+
+      if (previewNavEl) {
+        if (targets.length > 1) {
+          const opts = targets.map(function (t, i) {
+            return '<option value="' + i + '"' + (i === bm.previewIdx ? ' selected' : '') + '>' + esc((t.submissionId ? t.submissionId + " — " : "") + t.name + " (" + t.email + ")") + '</option>';
+          }).join("");
+          previewNavEl.innerHTML = [
+            '<button type="button" class="btn btn-sm" id="bulkPrevRecBtn" title="Previous recipient">&larr;</button>',
+            '<select id="bulkPreviewRecSel">' + opts + '</select>',
+            '<button type="button" class="btn btn-sm" id="bulkNextRecBtn" title="Next recipient">&rarr;</button>'
+          ].join("");
+          document.getElementById("bulkPrevRecBtn").onclick = function () {
+            bm.previewIdx = (bm.previewIdx - 1 + targets.length) % targets.length;
+            updateComposeMetaAndPreview();
+          };
+          document.getElementById("bulkNextRecBtn").onclick = function () {
+            bm.previewIdx = (bm.previewIdx + 1) % targets.length;
+            updateComposeMetaAndPreview();
+          };
+          document.getElementById("bulkPreviewRecSel").onchange = function (e) {
+            bm.previewIdx = Number(e.target.value) || 0;
+            updateComposeMetaAndPreview();
+          };
+        } else {
+          previewNavEl.innerHTML = "";
+        }
+      }
+
+      const bk = getBookByCode(sampleItem.bookCode) || state.books[0] || {
+        bookCode: sampleItem.bookCode,
+        title: sampleItem.bookTitle,
+        senderName: "LEVMS Editorial Team",
+        replyToEmail: state.user.email
+      };
+      const baseUrl = ((state.systemHealth && state.systemHealth.frontendUrl) || window.location.href.split("?")[0]).replace(/\/?$/, "/");
+      const previewActionUrl = sampleItem.canOneClickLink
+        ? (baseUrl + (sampleItem.recipientType === "REVIEWER" ? "?reviewToken=LIVE_ONE_CLICK_TOKEN" : "?authorToken=LIVE_ONE_CLICK_TOKEN"))
+        : baseUrl;
+
+      const vars = {
+        AUTHOR_NAME: sampleItem.name,
+        RECIPIENT_NAME: sampleItem.name,
+        BOOK_TITLE: bk.title || sampleItem.bookTitle,
+        BOOK_CODE: sampleItem.bookCode,
+        SUBMISSION_ID: sampleItem.submissionId || "—",
+        CHAPTER_TITLE: sampleItem.chapterTitle || "—",
+        STATUS: sampleItem.statusLabel || "—",
+        DEADLINE: sampleItem.deadline || "TBA",
+        ACTION_URL: previewActionUrl,
+        PORTAL_URL: baseUrl,
+        EDITOR_COMMENTS: ""
+      };
+
+      const ccList = resolveBulkRecipientCc(sampleItem, bm);
+      const renderedSubj = bm.subject.trim() ? interpolateJs(bm.subject, vars) : "(Enter a subject line to preview)";
+      const renderedBody = bm.body.trim() ? interpolateJs(bm.body, vars) : "(Write your message on the left to see the personalized preview for each recipient.)";
+
+      if (previewFrameEl) {
+        previewFrameEl.innerHTML = [
+          '<div class="email-preview-head">',
+          '  <div><strong>From:</strong> ' + esc(bk.senderName || (bk.title + " Editorial Team")) + (bk.replyToEmail ? ' <span class="muted">(Reply-To: ' + esc(bk.replyToEmail) + ')</span>' : '') + '</div>',
+          '  <div><strong>To:</strong> ' + esc(sampleItem.name) + ' &lt;' + esc(sampleItem.email) + '&gt;</div>',
+          ccList.length > 0 ? '  <div><strong>CC:</strong> ' + esc(ccList.join(", ")) + '</div>' : '',
+          '  <div><strong>Subject:</strong> ' + esc(renderedSubj) + '</div>',
+          '</div>',
+          '<div class="email-preview-body">' + esc(renderedBody) + '</div>'
+        ].join("");
+      }
+
+      if (actionNoteEl) {
+        const usesActionUrl = /\{\{\s*ACTION_URL\s*\}\}/i.test(bm.subject + "\n" + bm.body);
+        if (usesActionUrl) {
+          const nonLinkCount = targets.filter(function (t) { return !t.canOneClickLink; }).length;
+          actionNoteEl.innerHTML = '<div class="callout" style="margin-bottom:0;font-size:0.8rem;"><strong>One-Click Link Behavior:</strong> Authors with active chapter invitations and pending reviewers receive their personal one-click link for <code>{{ACTION_URL}}</code>.' +
+            (nonLinkCount > 0 ? (' The ' + nonLinkCount + ' abstract-stage/withdrawn/closed recipient(s) in your selection will receive the main portal URL instead.') : '') +
+            '</div>';
+        } else {
+          actionNoteEl.innerHTML = "";
+        }
+      }
+
+      renderConfirmBox(selInfo);
+    };
+
+    const executeBulkSend = async function (targets) {
+      if (!targets.length || bm.isSending) return;
+      const BATCH_SIZE = 10;
+      bm.isSending = true;
+      bm.cancelRequested = false;
+      bm.showConfirm = false;
+      bm.lastReport = null;
+      bm.progress = {
+        done: 0,
+        total: targets.length,
+        batchIndex: 0,
+        batchTotal: Math.ceil(targets.length / BATCH_SIZE)
+      };
+
+      updateComposeMetaAndPreview();
+      renderRecipientTable();
+      renderProgressAndReport();
+
+      const allResults = [];
+      let totalSent = 0;
+      let totalQuotaSkipped = 0;
+      let totalFailed = 0;
+      let quotaExhausted = false;
+      let stoppedEarly = false;
+
+      for (let start = 0; start < targets.length; start += BATCH_SIZE) {
+        const batch = targets.slice(start, start + BATCH_SIZE);
+
+        if (bm.cancelRequested) {
+          stoppedEarly = true;
+          batch.forEach(function (t) {
+            allResults.push({
+              recipientKey: t.recipientKey,
+              email: t.email,
+              name: t.name,
+              submissionId: t.submissionId,
+              bookCode: t.bookCode,
+              status: "NOT_SENT_CANCELLED",
+              error: "Stopped by editor before this batch."
+            });
+          });
+          continue;
+        }
+
+        if (quotaExhausted) {
+          batch.forEach(function (t) {
+            totalQuotaSkipped++;
+            allResults.push({
+              recipientKey: t.recipientKey,
+              email: t.email,
+              name: t.name,
+              submissionId: t.submissionId,
+              bookCode: t.bookCode,
+              status: "SKIPPED_QUOTA",
+              error: "Daily Gmail quota reached (0 remaining)."
+            });
+          });
+          continue;
+        }
+
+        bm.progress.batchIndex = Math.floor(start / BATCH_SIZE) + 1;
+        renderProgressAndReport();
+
+        const payloadRecipients = batch.map(function (t) {
+          return {
+            recipientKey: t.recipientKey,
+            recipientType: t.recipientType,
+            bookCode: t.bookCode,
+            abstractId: t.abstractId || "",
+            manuscriptId: t.manuscriptId || "",
+            reviewId: t.reviewId || ""
+          };
+        });
+
+        try {
+          const res = await window.LEVMS_API.call("sendBulkEmail", {
+            subjectTemplate: bm.subject.trim(),
+            bodyTemplate: bm.body.trim(),
+            ccEmails: bm.ccEmails.trim(),
+            ccCoAuthors: Boolean(bm.ccCoAuthors),
+            ccBookTeam: Boolean(bm.ccBookTeam),
+            recipients: payloadRecipients
+          });
+          (res.results || []).forEach(function (r) { allResults.push(r); });
+          totalSent += Number(res.sentCount || 0);
+          totalQuotaSkipped += Number(res.skippedQuotaCount || 0);
+          totalFailed += Number(res.failedCount || 0);
+          if (res.quotaExhausted) quotaExhausted = true;
+          if (state.systemHealth && typeof res.remainingEmailQuota === "number") {
+            state.systemHealth.remainingEmailQuota = res.remainingEmailQuota;
+            persistSnapshot();
+            renderNavigation();
+          }
+          bm.progress.done = Math.min(targets.length, start + batch.length);
+          renderProgressAndReport();
+        } catch (err) {
+          const errMsg = err && err.message ? err.message : String(err);
+          batch.forEach(function (t) {
+            totalFailed++;
+            allResults.push({
+              recipientKey: t.recipientKey,
+              email: t.email,
+              name: t.name,
+              submissionId: t.submissionId,
+              bookCode: t.bookCode,
+              status: "FAILED",
+              error: errMsg
+            });
+          });
+          // Mark any remaining batches stopped so we do not hammer a failing endpoint
+          for (let rem = start + BATCH_SIZE; rem < targets.length; rem++) {
+            const rt = targets[rem];
+            allResults.push({
+              recipientKey: rt.recipientKey,
+              email: rt.email,
+              name: rt.name,
+              submissionId: rt.submissionId,
+              bookCode: rt.bookCode,
+              status: "NOT_SENT_CANCELLED",
+              error: "Aborted after previous batch error."
+            });
+          }
+          stoppedEarly = true;
+          toast("Bulk send interrupted: " + errMsg, 7000);
+          break;
+        }
+      }
+
+      bm.isSending = false;
+      bm.cancelRequested = false;
+      bm.progress = null;
+      bm.lastReport = {
+        sentCount: totalSent,
+        skippedQuotaCount: totalQuotaSkipped,
+        failedCount: totalFailed,
+        quotaExhausted: quotaExhausted,
+        stoppedEarly: stoppedEarly,
+        subject: bm.subject.trim(),
+        completedAt: new Date().toISOString(),
+        results: allResults
+      };
+
+      syncCategoryCheckboxes();
+      renderRecipientTable();
+      updateComposeMetaAndPreview();
+      renderProgressAndReport();
+
+      toast("Bulk mailing finished: " + totalSent + " sent" +
+        (totalQuotaSkipped ? (", " + totalQuotaSkipped + " quota-skipped") : "") +
+        (totalFailed ? (", " + totalFailed + " failed") : "") + ".", 7000);
+    };
+
+    // ---- Wire All Interactive Controls ----
+    const dupBtn = document.getElementById("bulkOpenDupBtn");
+    if (dupBtn) dupBtn.onclick = openDuplicateCleanupModal;
+
+    const refreshBtn = document.getElementById("bulkRefreshBtn");
+    if (refreshBtn) {
+      refreshBtn.onclick = function (e) {
+        withBtnBusy(e.currentTarget, "Refreshing...", async function () {
+          try {
+            await loadTabContent("bulkMail");
+            renderAll();
+            toast("Recipient list and Gmail quota refreshed.");
+          } catch (err) { toast(err.message); }
+        });
+      };
+    }
+
+    // Category Tickboxes
+    Array.from(container.querySelectorAll("input[data-bulk-cat]")).forEach(function (cb) {
+      cb.onchange = function () {
+        if (bm.isSending) { syncCategoryCheckboxes(); return; }
+        const catKey = cb.getAttribute("data-bulk-cat");
+        const list = (byCat[catKey] || []).filter(function (x) { return x.hasValidEmail; });
+        if (cb.checked) {
+          bm.activeCategories[catKey] = true;
+          list.forEach(function (x) { bm.checkedKeys[x.recipientKey] = true; });
+        } else {
+          delete bm.activeCategories[catKey];
+          list.forEach(function (x) { delete bm.checkedKeys[x.recipientKey]; });
+        }
+        bm.showConfirm = false;
+        syncCategoryCheckboxes();
+        renderRecipientTable();
+        updateComposeMetaAndPreview();
+      };
+    });
+
+    // Group-level "Tick all" / "Clear" links
+    Array.from(container.querySelectorAll("[data-bulk-grp-all]")).forEach(function (btn) {
+      btn.onclick = function () {
+        if (bm.isSending) return;
+        const gid = btn.getAttribute("data-bulk-grp-all");
+        const grp = BULK_CATEGORY_GROUPS.find(function (g) { return g.id === gid; });
+        if (!grp) return;
+        grp.items.forEach(function (cat) {
+          const list = (byCat[cat.key] || []).filter(function (x) { return x.hasValidEmail; });
+          if (list.length > 0) {
+            bm.activeCategories[cat.key] = true;
+            list.forEach(function (x) { bm.checkedKeys[x.recipientKey] = true; });
+          }
+        });
+        bm.showConfirm = false;
+        syncCategoryCheckboxes();
+        renderRecipientTable();
+        updateComposeMetaAndPreview();
+      };
+    });
+
+    Array.from(container.querySelectorAll("[data-bulk-grp-none]")).forEach(function (btn) {
+      btn.onclick = function () {
+        if (bm.isSending) return;
+        const gid = btn.getAttribute("data-bulk-grp-none");
+        const grp = BULK_CATEGORY_GROUPS.find(function (g) { return g.id === gid; });
+        if (!grp) return;
+        grp.items.forEach(function (cat) {
+          delete bm.activeCategories[cat.key];
+          (byCat[cat.key] || []).forEach(function (x) { delete bm.checkedKeys[x.recipientKey]; });
+        });
+        bm.showConfirm = false;
+        syncCategoryCheckboxes();
+        renderRecipientTable();
+        updateComposeMetaAndPreview();
+      };
+    });
+
+    // Quick-Tick Presets
+    const PRESET_MAP = {
+      NOT_REVIEWED: ["ABS_NOT_REVIEWED", "MS_NOT_REVIEWED"],
+      AWAITING_ACTION: ["MS_AWAITING_UPLOAD", "MS_REVISION_REQUESTED"],
+      ACCEPTED: ["MS_ACCEPTED"],
+      WITHDRAWN: ["WITHDRAWN"],
+      ALL_AUTHORS: [
+        "ABS_NOT_REVIEWED", "ABS_UNDER_TRIAGE", "ABS_REJECTED", "WITHDRAWN",
+        "MS_AWAITING_UPLOAD", "MS_NOT_REVIEWED", "MS_UNDER_REVIEW",
+        "MS_REVIEWS_COMPLETED", "MS_REVISION_REQUESTED", "MS_ACCEPTED", "MS_REJECTED"
+      ],
+      PENDING_REVIEWERS: ["REV_INVITED", "REV_PENDING"],
+      CLEAR_ALL: []
+    };
+
+    Array.from(container.querySelectorAll("[data-bulk-preset]")).forEach(function (btn) {
+      btn.onclick = function () {
+        if (bm.isSending) return;
+        const presetId = btn.getAttribute("data-bulk-preset");
+        const cats = PRESET_MAP[presetId] || [];
+        bm.activeCategories = {};
+        bm.checkedKeys = {};
+        cats.forEach(function (cKey) {
+          const list = (byCat[cKey] || []).filter(function (x) { return x.hasValidEmail; });
+          if (list.length > 0) {
+            bm.activeCategories[cKey] = true;
+            list.forEach(function (x) { bm.checkedKeys[x.recipientKey] = true; });
+          }
+        });
+        bm.showConfirm = false;
+        bm.previewIdx = 0;
+        syncCategoryCheckboxes();
+        renderRecipientTable();
+        updateComposeMetaAndPreview();
+      };
+    });
+
+    // Search, Show All & Master Checklist Controls
+    document.getElementById("bulkSearchInput").oninput = function (e) {
+      bm.search = e.target.value;
+      renderRecipientTable();
+    };
+    document.getElementById("bulkShowAllChk").onchange = function (e) {
+      bm.showAllRecipients = e.target.checked;
+      renderRecipientTable();
+    };
+
+    const setAllShown = function (flag) {
+      if (bm.isSending) return;
+      const visible = getVisibleBulkRecipients(directory, bm);
+      visible.forEach(function (item) {
+        if (!item.hasValidEmail) return;
+        if (flag) bm.checkedKeys[item.recipientKey] = true;
+        else delete bm.checkedKeys[item.recipientKey];
+      });
+      bm.showConfirm = false;
+      syncCategoryCheckboxes();
+      renderRecipientTable();
+      updateComposeMetaAndPreview();
+    };
+
+    document.getElementById("bulkMasterChk").onchange = function (e) { setAllShown(e.target.checked); };
+    document.getElementById("bulkTickShownBtn").onclick = function () { setAllShown(true); };
+    document.getElementById("bulkUntickShownBtn").onclick = function () { setAllShown(false); };
+
+    // Compose Controls
+    const subjEl = document.getElementById("bulkSubject");
+    const bodyEl = document.getElementById("bulkBody");
+    const tplSelEl = document.getElementById("bulkTplSelect");
+
+    subjEl.onfocus = function () { bm.lastFocusedField = "bulkSubject"; };
+    bodyEl.onfocus = function () { bm.lastFocusedField = "bulkBody"; };
+    subjEl.oninput = function () { bm.subject = subjEl.value; bm.showConfirm = false; updateComposeMetaAndPreview(); };
+    bodyEl.oninput = function () { bm.body = bodyEl.value; bm.showConfirm = false; updateComposeMetaAndPreview(); };
+
+    document.getElementById("bulkApplyTplBtn").onclick = function () {
+      if (bm.isSending) return;
+      const val = tplSelEl.value;
+      if (!val) { toast("Choose a starter or saved template first."); return; }
+      bm.templateSelection = val;
+      if (val.indexOf("PRESET::") === 0) {
+        const pid = val.slice(8);
+        const preset = BULK_STARTER_PRESETS.find(function (p) { return p.id === pid; });
+        if (preset) {
+          bm.subject = preset.subject;
+          bm.body = preset.body;
+        }
+      } else if (val.indexOf("TPL::") === 0) {
+        const idx = Number(val.slice(5));
+        const tpl = state.templates[idx];
+        if (tpl) {
+          bm.subject = tpl.subjectTemplate || "";
+          bm.body = tpl.bodyTemplate || "";
+        }
+      }
+      subjEl.value = bm.subject;
+      bodyEl.value = bm.body;
+      bm.showConfirm = false;
+      updateComposeMetaAndPreview();
+      toast("Template loaded into composer.");
+    };
+
+    Array.from(container.querySelectorAll("[data-bulk-ph]")).forEach(function (chip) {
+      chip.onclick = function () {
+        const ph = chip.getAttribute("data-bulk-ph");
+        const targetEl = bm.lastFocusedField === "bulkSubject" ? subjEl : bodyEl;
+        const start = targetEl.selectionStart !== null ? targetEl.selectionStart : targetEl.value.length;
+        const end = targetEl.selectionEnd !== null ? targetEl.selectionEnd : targetEl.value.length;
+        targetEl.value = targetEl.value.slice(0, start) + ph + targetEl.value.slice(end);
+        targetEl.focus();
+        targetEl.setSelectionRange(start + ph.length, start + ph.length);
+        bm.subject = subjEl.value;
+        bm.body = bodyEl.value;
+        bm.showConfirm = false;
+        updateComposeMetaAndPreview();
+      };
+    });
+
+    document.getElementById("bulkDedupeEmailChk").onchange = function (e) {
+      bm.dedupeByEmail = e.target.checked;
+      bm.showConfirm = false;
+      renderRecipientTable();
+      updateComposeMetaAndPreview();
+    };
+    document.getElementById("bulkCcEmails").oninput = function (e) {
+      bm.ccEmails = e.target.value;
+      bm.showConfirm = false;
+      updateComposeMetaAndPreview();
+    };
+    document.getElementById("bulkCcCoAuthors").onchange = function (e) {
+      bm.ccCoAuthors = e.target.checked;
+      bm.showConfirm = false;
+      updateComposeMetaAndPreview();
+    };
+    document.getElementById("bulkCcBookTeam").onchange = function (e) {
+      bm.ccBookTeam = e.target.checked;
+      bm.showConfirm = false;
+      updateComposeMetaAndPreview();
+    };
+
+    document.getElementById("bulkReviewSendBtn").onclick = function () {
+      const selInfo = computeBulkSelectionSummary(directory, bm);
+      if (selInfo.effectiveTargets.length === 0) { toast("Tick at least one recipient first."); return; }
+      if (!bm.subject.trim() || !bm.body.trim()) { toast("Enter both a subject and message body."); return; }
+      bm.showConfirm = true;
+      renderConfirmBox(selInfo);
+    };
+
+    document.getElementById("bulkTestEmailBtn").onclick = function (e) {
+      if (!bm.subject.trim() || !bm.body.trim()) { toast("Enter a subject and message body first."); return; }
+      const selInfo = computeBulkSelectionSummary(directory, bm);
+      const sample = selInfo.effectiveTargets[bm.previewIdx] || directory[0] || null;
+      withBtnBusy(e.currentTarget, "Sending test...", async function () {
+        try {
+          const res = await window.LEVMS_API.call("sendTestEmailTemplate", {
+            templateKey: "BULK_MAIL_TEST",
+            bookCode: (sample && sample.bookCode) || state.selectedBookCode,
+            subjectTemplate: bm.subject.trim(),
+            bodyTemplate: bm.body.trim(),
+            previewVars: sample ? {
+              AUTHOR_NAME: sample.name,
+              BOOK_TITLE: sample.bookTitle,
+              BOOK_CODE: sample.bookCode,
+              SUBMISSION_ID: sample.submissionId,
+              CHAPTER_TITLE: sample.chapterTitle,
+              STATUS: sample.statusLabel,
+              DEADLINE: sample.deadline
+            } : null
+          });
+          if (state.systemHealth && typeof res.remainingEmailQuota === "number") {
+            state.systemHealth.remainingEmailQuota = res.remainingEmailQuota;
+            persistSnapshot();
+            renderNavigation();
+            updateComposeMetaAndPreview();
+          }
+          toast(res.message, 6500);
+        } catch (err) { toast(err.message, 6500); }
+      });
+    };
+
+    // Initial render of dynamic sections
+    syncCategoryCheckboxes();
+    renderRecipientTable();
+    updateComposeMetaAndPreview();
+    renderProgressAndReport();
   }
 
   // ---- 7. SYSTEM DIAGNOSTICS & LIVE AUDIT LOG VIEW ----

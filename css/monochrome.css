@@ -1246,3 +1246,255 @@ textarea { min-height: 92px; resize: vertical; }
   margin-top: 0.75rem;
   font-size: 0.85rem;
 }
+
+/* ==========================================================================
+   Bulk Mailing Workspace (v2.5.2)
+   Tickbox category selector, individual checklist table & batched progress UI
+   ========================================================================== */
+.bulk-preset-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+  margin-bottom: 0.95rem;
+}
+
+.bulk-preset-label {
+  font-size: 0.78rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--ink-muted);
+  margin-right: 0.25rem;
+}
+
+.bulk-cat-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.9rem;
+  margin-bottom: 1.1rem;
+}
+
+@media (max-width: 1080px) {
+  .bulk-cat-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+@media (max-width: 720px) {
+  .bulk-cat-grid { grid-template-columns: 1fr; }
+}
+
+.bulk-cat-group {
+  background: var(--bg-subtle);
+  border: var(--border-light);
+  border-radius: var(--radius-md);
+  padding: 0.85rem 0.9rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.bulk-cat-group-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.5rem;
+  padding-bottom: 0.45rem;
+  margin-bottom: 0.1rem;
+  border-bottom: var(--border-light);
+}
+
+.bulk-cat-group-head .flex-row {
+  flex-wrap: nowrap;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.bulk-cat-group-title {
+  font-size: 0.79rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--blue-900);
+}
+
+.bulk-link-btn {
+  background: none;
+  border: none;
+  padding: 0;
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--blue-700);
+  cursor: pointer;
+}
+
+.bulk-link-btn:hover {
+  text-decoration: underline;
+}
+
+.bulk-cat-item {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.55rem;
+  padding: 0.46rem 0.62rem;
+  background: #ffffff;
+  border: 1.5px solid #e2e8f0;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  transition: border-color 0.12s ease, background-color 0.12s ease;
+  user-select: none;
+  margin: 0;
+}
+
+.bulk-cat-item:hover {
+  border-color: #94a3b8;
+  background: #f8fbff;
+}
+
+.bulk-cat-item.is-checked {
+  border-color: var(--blue-600);
+  background: var(--blue-50);
+}
+
+.bulk-cat-item.is-partial {
+  border-color: #60a5fa;
+  background: #f5f9ff;
+}
+
+.bulk-cat-item.is-empty {
+  opacity: 0.6;
+}
+
+.bulk-cat-left {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+  min-width: 0;
+}
+
+.bulk-cat-left input[type="checkbox"] {
+  width: auto;
+  margin: 0.18rem 0 0 0;
+  accent-color: var(--blue-700);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.bulk-cat-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.bulk-cat-name {
+  font-size: 0.84rem;
+  font-weight: 600;
+  color: var(--ink);
+  line-height: 1.3;
+}
+
+.bulk-cat-hint {
+  font-size: 0.72rem;
+  color: var(--ink-muted);
+  line-height: 1.3;
+  margin-top: 0.1rem;
+}
+
+.bulk-cat-count {
+  font-size: 0.73rem;
+  font-weight: 700;
+  padding: 0.1rem 0.48rem;
+  border-radius: 999px;
+  white-space: nowrap;
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+  border: 1px solid #cbd5e1;
+  background: var(--bg-subtle);
+  color: var(--ink-secondary);
+}
+
+.bulk-cat-count.tone-amber { background: var(--amber-50); color: #92400e; border-color: var(--amber-100); }
+.bulk-cat-count.tone-blue { background: var(--blue-50); color: var(--blue-700); border-color: var(--blue-100); }
+.bulk-cat-count.tone-green { background: var(--green-50); color: #065f46; border-color: #a7f3d0; }
+.bulk-cat-count.tone-red { background: var(--red-50); color: #991b1b; border-color: var(--red-100); }
+.bulk-cat-count.tone-slate { background: #f1f5f9; color: #334155; border-color: #cbd5e1; }
+
+.bulk-recipient-wrap {
+  max-height: 360px;
+  overflow-y: auto;
+}
+
+.bulk-recipient-wrap table.data-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--bg-subtle);
+}
+
+table.data-table tbody tr.bulk-row-checked {
+  background: #eff6ff;
+}
+
+table.data-table tbody tr.bulk-row-checked:hover {
+  background: #e0edff;
+}
+
+.bulk-checkbox-cell {
+  width: 38px;
+  text-align: center;
+}
+
+.bulk-checkbox-cell input[type="checkbox"] {
+  width: auto;
+  margin: 0;
+  accent-color: var(--blue-700);
+  cursor: pointer;
+}
+
+.bulk-quota-strip {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.65rem 0.85rem;
+  border-radius: var(--radius-sm);
+  border: var(--border-light);
+  background: var(--bg-subtle);
+  font-size: 0.83rem;
+  margin-bottom: 0.85rem;
+}
+
+.bulk-quota-strip.is-warn {
+  background: var(--amber-50);
+  border-color: #f59e0b;
+  color: #78350f;
+}
+
+.bulk-progress-box {
+  background: var(--blue-50);
+  border: 1px solid var(--blue-100);
+  border-radius: var(--radius-md);
+  padding: 0.9rem 1rem;
+  margin-top: 0.85rem;
+}
+
+.bulk-report-wrap {
+  max-height: 280px;
+  overflow-y: auto;
+  margin-top: 0.65rem;
+}
+
+.bulk-preview-nav {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  margin-top: 0.55rem;
+  margin-bottom: 0.65rem;
+}
+
+.bulk-preview-nav select {
+  flex: 1;
+  font-size: 0.82rem;
+  padding: 0.36rem 0.6rem;
+}
